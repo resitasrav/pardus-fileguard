@@ -1,0 +1,11 @@
+# Log ve rapor dosyalarını Git'e ekleme
+logs/*
+reports/*
+
+# Klasörleri koru
+!logs/.gitkeep
+!reports/.gitkeep
+
+# Geçici dosyalar
+*.tmp
+*.bak
