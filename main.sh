@@ -1,35 +1,78 @@
 #!/bin/bash
 
 # Pardus FileGuard
-# Dosya İzinleri ve Bütünlük Denetim Aracı
+# Dosya İzinleri ve Güvenlik Denetim Aracı
+
+PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+: "${LOG_DIR:=$PROJECT_ROOT/logs}"
+: "${REPORT_DIR:=$PROJECT_ROOT/reports}"
+
+# Çekirdek ve arayüz modüllerini yükle
+# shellcheck source=core/logger.sh
+source "$PROJECT_ROOT/core/logger.sh"
+# shellcheck source=core/permissions.sh
+source "$PROJECT_ROOT/core/permissions.sh"
+# shellcheck source=core/reporter.sh
+source "$PROJECT_ROOT/core/reporter.sh"
+# shellcheck source=interfaces/cli.sh
+source "$PROJECT_ROOT/interfaces/cli.sh"
+
+# Beklenmeyen kesintilerde geçici dosyaları temizle
+trap cleanup_permission_temp_files EXIT INT TERM
 
 show_help() {
-    echo "======================================"
-    echo "           PARDUS FILEGUARD           "
-    echo "======================================"
-    echo "Kullanim:"
-    echo "  ./main.sh --help   Yardim menusu"
-    echo "  ./main.sh --cli    Komut satiri modu"
-    echo "  ./main.sh --tui    Terminal arayuzu"
-    echo "  ./main.sh --gui    Grafik arayuz"
+    printf '======================================\n'
+    printf '           PARDUS FILEGUARD           \n'
+    printf '======================================\n'
+    printf 'Kullanım:\n'
+    printf '  ./main.sh --help          Yardım menüsü\n'
+    printf '  ./main.sh --scan <dizin>  Hedef dizinde izin taraması yap\n'
+    printf '  ./main.sh --cli           Komut satırı modu\n'
+    printf '  ./main.sh --tui           Terminal arayüzü\n'
+    printf '  ./main.sh --gui           Grafik arayüz\n'
+}
+
+_reject_extra_args() {
+    local option_name="$1"
+    shift
+
+    if [[ "$#" -gt 0 ]]; then
+        printf 'HATA: %s parametresi ek argüman kabul etmez: %s\n' "$option_name" "$1" >&2
+        show_help >&2
+        return 1
+    fi
+
+    return 0
 }
 
 case "${1:-}" in
     --help|-h)
+        opt="$1"
+        shift
+        _reject_extra_args "$opt" "$@" || exit 1
         show_help
+        ;;
+    --scan)
+        shift
+        cli_scan "$@"
         ;;
     --cli)
-        echo "CLI modu secildi."
+        shift
+        cli_run "$@"
         ;;
     --tui)
-        echo "TUI modu secildi."
+        shift
+        _reject_extra_args "--tui" "$@" || exit 1
+        printf 'TUI modu seçildi.\n'
         ;;
     --gui)
-        echo "GUI modu secildi."
+        shift
+        _reject_extra_args "--gui" "$@" || exit 1
+        printf 'GUI modu seçildi.\n'
         ;;
     *)
-        echo "Gecersiz veya eksik parametre!"
-        show_help
+        printf 'HATA: Geçersiz veya eksik parametre!\n' >&2
+        show_help >&2
         exit 1
         ;;
 esac
