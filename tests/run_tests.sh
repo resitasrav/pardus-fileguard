@@ -6,7 +6,7 @@
 set -u
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SAMPLE_DIR="$SCRIPT_DIR/sample_files"
 
 PASS_COUNT=0
@@ -20,6 +20,7 @@ TEST_ENV_DIR="$(mktemp -d 2>/dev/null)" || {
 
 TEST_LOG_DIR="$TEST_ENV_DIR/logs"
 TEST_REPORT_DIR="$TEST_ENV_DIR/reports"
+TEST_BASELINE_DIR="$TEST_ENV_DIR/baselines"
 
 cleanup_test_env() {
     if [[ -n "${TEST_ENV_DIR:-}" && -d "$TEST_ENV_DIR" ]]; then
@@ -52,7 +53,7 @@ assert_eq() {
 }
 
 run_main() {
-    LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$TEST_REPORT_DIR" "$PROJECT_ROOT/main.sh" "$@"
+    LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$TEST_REPORT_DIR" BASELINE_DIR="$TEST_BASELINE_DIR" "$REPO_ROOT/main.sh" "$@"
 }
 
 # 1. Örnek test dosyalarının izinlerini ayarla (yalnızca tests/sample_files içinde)
@@ -154,8 +155,8 @@ fi
 
 # 4. Aynı saniye içinde birden fazla rapor oluşturma testi (K3)
 burst_report_dir="$TEST_ENV_DIR/burst_reports"
-LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$burst_report_dir" "$PROJECT_ROOT/main.sh" --scan "$SAMPLE_DIR" >/dev/null 2>&1
-LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$burst_report_dir" "$PROJECT_ROOT/main.sh" --scan "$SAMPLE_DIR" >/dev/null 2>&1
+LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$burst_report_dir" "$REPO_ROOT/main.sh" --scan "$SAMPLE_DIR" >/dev/null 2>&1
+LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$burst_report_dir" "$REPO_ROOT/main.sh" --scan "$SAMPLE_DIR" >/dev/null 2>&1
 burst_count="$(find "$burst_report_dir" -maxdepth 1 -type f -name 'scan_report_*.txt' | wc -l)"
 assert_eq "$burst_count" "2" "Aynı saniyede ardışık iki tarama 2 benzersiz rapor üretmeli"
 
@@ -206,7 +207,7 @@ fi
 ln -s "$SAMPLE_DIR/pasif_betik.sh" "$sym_root/pasif_link.sh"
 if (
     # shellcheck source=core/permissions.sh
-    source "$PROJECT_ROOT/core/permissions.sh"
+    source "$REPO_ROOT/core/permissions.sh"
     is_executable_script "$sym_root/pasif_link.sh"
 ); then
     fail "Pasif betiğe işaret eden symlink yanlışlıkla çalıştırılabilir sayıldı"
@@ -284,13 +285,143 @@ fi
 dyn_log_dir="$TEST_ENV_DIR/dinamik_log"
 if (
     # shellcheck source=core/logger.sh
-    source "$PROJECT_ROOT/core/logger.sh"
+    source "$REPO_ROOT/core/logger.sh"
     LOG_DIR="$dyn_log_dir"
     log_info "Dinamik log dizini testi"
 ) && [[ -s "$dyn_log_dir/fileguard.log" ]]; then
     pass "LOG_DIR sonradan değiştirildiğinde yeni dizine doğru log yazıldı"
 else
     fail "Dinamik LOG_DIR değişimi çalışmadı"
+fi
+
+# 9. Yapılandırma dosyası (config/settings.conf) testi
+cfg_case_dir="$TEST_ENV_DIR/config_case"
+cfg_scan_dir="$cfg_case_dir/scan_target"
+cfg_rep_dir="$cfg_case_dir/custom_reports"
+cfg_file="$cfg_case_dir/custom.conf"
+mkdir -p "$cfg_scan_dir"
+printf 'print("merhaba")\n' > "$cfg_scan_dir/ozel.lua"
+chmod 755 "$cfg_scan_dir/ozel.lua"
+cat > "$cfg_file" <<EOF
+# Özel test yapılandırması
+DEFAULT_REPORT_DIR="$cfg_rep_dir"
+SCRIPT_EXTENSIONS="sh lua"
+EOF
+
+cfg_out="$(CONFIG_FILE="$cfg_file" LOG_DIR="$TEST_LOG_DIR" "$REPO_ROOT/main.sh" --scan "$cfg_scan_dir" 2>&1)"
+cfg_status=$?
+assert_eq "$cfg_status" "0" "Özel config dosyası ile --scan 0 dönmeli"
+if printf '%s\n' "$cfg_out" | grep -q "Çalıştırılabilir betikler: 1" \
+    && printf '%s\n' "$cfg_out" | grep -q "ozel.lua" \
+    && [[ -d "$cfg_rep_dir" ]]; then
+    pass "config/settings.conf içindeki SCRIPT_EXTENSIONS ve DEFAULT_REPORT_DIR doğru uygulandı"
+else
+    fail "Özel yapılandırma değerleri uygulanamadı"
+fi
+
+# 10. SHA-256 Bütünlük Denetimi (--baseline ve --verify) testleri
+int_dir="$TEST_ENV_DIR/integrity_target"
+mkdir -p "$int_dir/alt klasor"
+printf 'birinci dosya icerigi\n' > "$int_dir/dosya1.txt"
+printf 'bosluklu dosya icerigi\n' > "$int_dir/bosluklu dosya.txt"
+printf 'alt klasor icerigi\n' > "$int_dir/alt klasor/not.txt"
+
+base_out="$(run_main --baseline "$int_dir" 2>&1)"
+base_status=$?
+assert_eq "$base_status" "0" "--baseline geçerli dizinde 0 dönmeli"
+
+base_line="$(printf '%s\n' "$base_out" | grep '^Temel çizgi dosyası: ' || true)"
+base_file="${base_line#Temel çizgi dosyası: }"
+if [[ -n "$base_file" && -f "$base_file" ]]; then
+    pass "SHA-256 temel çizgi dosyası oluşturuldu: $(basename -- "$base_file")"
+    assert_eq "$(stat -c '%a' -- "$TEST_BASELINE_DIR")" "700" "Temel çizgi dizini 700 izinli olmalı"
+    assert_eq "$(stat -c '%a' -- "$base_file")" "600" "Temel çizgi dosyası 600 izinli olmalı"
+else
+    fail "SHA-256 temel çizgi dosyası oluşturulamadı"
+fi
+
+# Aynı saniyede ikinci temel çizgi çakışmamalı
+run_main --baseline "$int_dir" >/dev/null 2>&1
+base_count="$(find "$TEST_BASELINE_DIR" -maxdepth 1 -type f -name '*.sha256' | wc -l)"
+assert_eq "$base_count" "2" "Aynı saniyede iki --baseline çağrısı 2 benzersiz dosya üretmeli"
+
+# Değişiklik yokken doğrulama -> 0
+ok_verify_out="$(run_main --verify "$int_dir" "$base_file" 2>&1)"
+ok_verify_status=$?
+assert_eq "$ok_verify_status" "0" "Değişiklik yokken --verify 0 dönmeli"
+if printf '%s\n' "$ok_verify_out" | grep -q "Doğrulanan (sağlam) dosyalar: 3" \
+    && printf '%s\n' "$ok_verify_out" | grep -q "Tüm dosyalar sağlam"; then
+    pass "Değişmeyen dizinde 3 dosya sağlam olarak doğrulandı"
+else
+    fail "Sağlam bütünlük doğrulama çıktısı beklenenden farklı"
+fi
+
+# Dosya değiştir, dosya sil, yeni dosya ekle -> 3
+printf 'degistirilmis icerik!\n' > "$int_dir/bosluklu dosya.txt"
+rm -f -- "$int_dir/alt klasor/not.txt"
+printf 'yeni eklenen dosya\n' > "$int_dir/yeni_dosya.txt"
+
+chg_verify_out="$(run_main --verify "$int_dir" "$base_file" 2>&1)"
+chg_verify_status=$?
+assert_eq "$chg_verify_status" "3" "Değişiklik tespit edildiğinde --verify 3 dönmeli"
+if printf '%s\n' "$chg_verify_out" | grep -q "Değiştirilen dosyalar: 1" \
+    && printf '%s\n' "$chg_verify_out" | grep -q "bosluklu dosya.txt" \
+    && printf '%s\n' "$chg_verify_out" | grep -q "Silinen dosyalar: 1" \
+    && printf '%s\n' "$chg_verify_out" | grep -q "alt klasor/not.txt" \
+    && printf '%s\n' "$chg_verify_out" | grep -q "Yeni eklenen dosyalar: 1" \
+    && printf '%s\n' "$chg_verify_out" | grep -q "yeni_dosya.txt"; then
+    pass "Değiştirilen, silinen ve yeni eklenen dosyaların tamamı doğru tespit edildi"
+else
+    fail "Bütünlük değişiklik tespiti eksik veya hatalı"
+fi
+
+int_rep_line="$(printf '%s\n' "$chg_verify_out" | grep '^Rapor kaydedildi: ' || true)"
+int_rep_file="${int_rep_line#Rapor kaydedildi: }"
+if [[ -n "$int_rep_file" && -f "$int_rep_file" ]] \
+    && grep -q "DEĞİŞTİRİLEN DOSYALAR (1)" "$int_rep_file" \
+    && grep -q "SİLİNEN DOSYALAR (1)" "$int_rep_file" \
+    && grep -q "YENİ EKLENEN DOSYALAR (1)" "$int_rep_file"; then
+    pass "Bütünlük doğrulama raporu doğru içerikle oluşturuldu"
+    assert_eq "$(stat -c '%a' -- "$int_rep_file")" "600" "Bütünlük raporu 600 izinli olmalı"
+else
+    fail "Bütünlük doğrulama raporu doğrulanamadı"
+fi
+
+# Bozuk temel çizgi dosyası testi -> 1
+corrupt_base="$TEST_ENV_DIR/bozuk.sha256"
+printf 'bu gecerli bir sha256 satiri degil\n' > "$corrupt_base"
+corrupt_out="$(run_main --verify "$int_dir" "$corrupt_base" 2>&1)"
+corrupt_status=$?
+assert_eq "$corrupt_status" "1" "Bozuk temel çizgi dosyasında --verify 1 dönmeli"
+if printf '%s\n' "$corrupt_out" | grep -q "bozuk biçimde"; then
+    pass "Bozuk temel çizgi dosyası için açıklayıcı hata üretildi"
+else
+    fail "Bozuk temel çizgi hata mesajı beklenenden farklı"
+fi
+
+# Eksik --verify argümanı testi -> 1
+ver_miss_out="$(run_main --verify "$int_dir" 2>&1)"
+ver_miss_status=$?
+assert_eq "$ver_miss_status" "1" "Eksik --verify parametresinde 1 dönmeli"
+if printf '%s\n' "$ver_miss_out" | grep -q "temel çizgi dosyası belirtilmelidir"; then
+    pass "Eksik --verify parametresi için açıklayıcı hata üretildi"
+else
+    fail "Eksik --verify hata mesajı beklenenden farklı"
+fi
+
+# Okunamayan dosya ile kısmi --baseline -> 2
+part_int_dir="$TEST_ENV_DIR/partial_integrity"
+mkdir -p "$part_int_dir"
+printf 'normal\n' > "$part_int_dir/normal.txt"
+printf 'gizli\n' > "$part_int_dir/okunamaz.txt"
+chmod 000 "$part_int_dir/okunamaz.txt"
+part_base_out="$(run_main --baseline "$part_int_dir" 2>&1)"
+part_base_status=$?
+assert_eq "$part_base_status" "2" "Okunamayan dosya varken --baseline kısmi (2) dönmeli"
+if printf '%s\n' "$part_base_out" | grep -q "kısmi oluşturuldu"; then
+    pass "Kısmi temel çizgi durumu kullanıcıya açıkça bildirildi"
+else
+    fail "Kısmi temel çizgi uyarısı gösterilmedi"
 fi
 
 printf '\n=== TEST ÖZETİ: %d başarılı, %d başarısız (toplam %d) ===\n' \
