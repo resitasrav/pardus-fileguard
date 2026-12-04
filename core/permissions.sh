@@ -15,6 +15,9 @@ EXECUTABLE_SCRIPTS=()
 SCAN_ACCESS_ERRORS=()
 SCAN_STATUS="idle"
 
+# Çalıştırılabilir betik uzantıları (config/settings.conf ile özelleştirilebilir)
+: "${SCRIPT_EXTENSIONS:=sh bash zsh ksh dash py pl rb awk php}"
+
 # Kesinti durumunda temizlenecek geçici dosyalar
 _PERM_TEMP_FILES=()
 
@@ -213,13 +216,11 @@ is_executable_script() {
     # 2. Ölçüt: Bilinen betik uzantısı (büyük/küçük harf duyarsız) ve ikili olmayan dosya
     if [[ "$file_path" == *.* ]]; then
         ext="$(printf '%s' "${file_path##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-        case "$ext" in
-            sh|bash|zsh|ksh|dash|py|pl|rb|awk|php)
-                if [[ ! -s "$file_path" ]] || LC_ALL=C grep -Iq '' -- "$file_path" 2>/dev/null; then
-                    return 0
-                fi
-                ;;
-        esac
+        if [[ " $SCRIPT_EXTENSIONS " == *" $ext "* ]]; then
+            if [[ ! -s "$file_path" ]] || LC_ALL=C grep -Iq '' -- "$file_path" 2>/dev/null; then
+                return 0
+            fi
+        fi
     fi
 
     return 1
