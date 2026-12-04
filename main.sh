@@ -4,14 +4,75 @@
 # Dosya İzinleri ve Güvenlik Denetim Aracı
 
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-: "${LOG_DIR:=$PROJECT_ROOT/logs}"
-: "${REPORT_DIR:=$PROJECT_ROOT/reports}"
+CONFIG_FILE="${CONFIG_FILE:-$PROJECT_ROOT/config/settings.conf}"
+
+# Ortam değişkenleriyle verilen öncelikli yolları sakla
+_ENV_LOG_DIR="${LOG_DIR:-}"
+_ENV_REPORT_DIR="${REPORT_DIR:-}"
+_ENV_BASELINE_DIR="${BASELINE_DIR:-}"
+_ENV_SCRIPT_EXTENSIONS="${SCRIPT_EXTENSIONS:-}"
+
+# Yapılandırma dosyasını komut çalıştırmadan güvenli şekilde okur (KEY="VALUE").
+load_config() {
+    local cfg_path="$1"
+    local line
+    local key
+    local val
+
+    [[ -f "$cfg_path" && -r "$cfg_path" ]] || return 0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        # Baş/son boşlukları temizle, yorum ve boş satırları atla
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+
+        if [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
+            key="${BASH_REMATCH[1]}"
+            val="${BASH_REMATCH[2]}"
+            # Çift veya tek tırnakları kaldır
+            if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then
+                val="${BASH_REMATCH[1]}"
+            fi
+
+            case "$key" in
+                DEFAULT_LOG_DIR)
+                    [[ -n "$val" ]] && DEFAULT_LOG_DIR="$val"
+                    ;;
+                DEFAULT_REPORT_DIR)
+                    [[ -n "$val" ]] && DEFAULT_REPORT_DIR="$val"
+                    ;;
+                DEFAULT_BASELINE_DIR)
+                    [[ -n "$val" ]] && DEFAULT_BASELINE_DIR="$val"
+                    ;;
+                SCRIPT_EXTENSIONS)
+                    [[ -n "$val" ]] && SCRIPT_EXTENSIONS="$val"
+                    ;;
+                BASELINE_PREFIX)
+                    [[ -n "$val" ]] && BASELINE_PREFIX="$val"
+                    ;;
+            esac
+        fi
+    done < "$cfg_path"
+}
+
+load_config "$CONFIG_FILE"
+
+# Öncelik sırası: Ortam değişkeni > config/settings.conf > varsayılan proje yolu
+LOG_DIR="${_ENV_LOG_DIR:-${DEFAULT_LOG_DIR:-$PROJECT_ROOT/logs}}"
+REPORT_DIR="${_ENV_REPORT_DIR:-${DEFAULT_REPORT_DIR:-$PROJECT_ROOT/reports}}"
+BASELINE_DIR="${_ENV_BASELINE_DIR:-${DEFAULT_BASELINE_DIR:-$PROJECT_ROOT/reports/baselines}}"
+if [[ -n "$_ENV_SCRIPT_EXTENSIONS" ]]; then
+    SCRIPT_EXTENSIONS="$_ENV_SCRIPT_EXTENSIONS"
+fi
 
 # Çekirdek ve arayüz modüllerini yükle
 # shellcheck source=core/logger.sh
 source "$PROJECT_ROOT/core/logger.sh"
 # shellcheck source=core/permissions.sh
 source "$PROJECT_ROOT/core/permissions.sh"
+# shellcheck source=core/integrity.sh
+source "$PROJECT_ROOT/core/integrity.sh"
 # shellcheck source=core/reporter.sh
 source "$PROJECT_ROOT/core/reporter.sh"
 # shellcheck source=interfaces/cli.sh
@@ -21,15 +82,17 @@ source "$PROJECT_ROOT/interfaces/cli.sh"
 trap cleanup_permission_temp_files EXIT INT TERM
 
 show_help() {
-    printf '======================================\n'
-    printf '           PARDUS FILEGUARD           \n'
-    printf '======================================\n'
+    printf '==================================================\n'
+    printf '                 PARDUS FILEGUARD                 \n'
+    printf '==================================================\n'
     printf 'Kullanım:\n'
-    printf '  ./main.sh --help          Yardım menüsü\n'
-    printf '  ./main.sh --scan <dizin>  Hedef dizinde izin taraması yap\n'
-    printf '  ./main.sh --cli           Komut satırı modu\n'
-    printf '  ./main.sh --tui           Terminal arayüzü\n'
-    printf '  ./main.sh --gui           Grafik arayüz\n'
+    printf '  ./main.sh --help                          Yardım menüsü\n'
+    printf '  ./main.sh --scan <dizin>                  Hedef dizinde izin taraması yap\n'
+    printf '  ./main.sh --baseline <dizin> [dosya]      SHA-256 temel çizgisi oluştur\n'
+    printf '  ./main.sh --verify <dizin> <baseline>     SHA-256 bütünlük doğrulaması yap\n'
+    printf '  ./main.sh --cli                           Komut satırı modu\n'
+    printf '  ./main.sh --tui                           Terminal arayüzü\n'
+    printf '  ./main.sh --gui                           Grafik arayüz\n'
 }
 
 _reject_extra_args() {
@@ -55,6 +118,14 @@ case "${1:-}" in
     --scan)
         shift
         cli_scan "$@"
+        ;;
+    --baseline)
+        shift
+        cli_baseline "$@"
+        ;;
+    --verify)
+        shift
+        cli_verify "$@"
         ;;
     --cli)
         shift

@@ -45,14 +45,15 @@ _write_file_section() {
 _allocate_report_file() {
     local output_dir="$1"
     local timestamp="$2"
+    local prefix="${3:-scan_report}"
     local seq=0
     local candidate
 
     while [[ "$seq" -le 999 ]]; do
         if [[ "$seq" -eq 0 ]]; then
-            candidate="$output_dir/scan_report_${timestamp}.txt"
+            candidate="$output_dir/${prefix}_${timestamp}.txt"
         else
-            candidate="$output_dir/scan_report_${timestamp}_${seq}.txt"
+            candidate="$output_dir/${prefix}_${timestamp}_${seq}.txt"
         fi
 
         # set -C (noclobber) ile atomik oluşturma; umask 077 ile 600 izin
@@ -64,6 +65,27 @@ _allocate_report_file() {
     done
 
     return 1
+}
+
+# Yalın dosya yolu listesini rapor bölümü olarak yazar.
+_write_plain_section() {
+    local title="$1"
+    shift
+    local items=("$@")
+    local item
+
+    printf '%s (%d)\n' "$title" "${#items[@]}"
+    printf '%s\n' "----------------------------------------"
+
+    if [[ "${#items[@]}" -eq 0 ]]; then
+        printf '  Bulunamadı.\n\n'
+        return 0
+    fi
+
+    for item in "${items[@]}"; do
+        printf '  - %s\n' "$item"
+    done
+    printf '\n'
 }
 
 # Tarama sonuçlarını zaman damgalı ve benzersiz bir metin dosyasına kaydeder.
@@ -142,5 +164,83 @@ generate_scan_report() {
 
     LAST_REPORT_FILE="$report_path"
     _report_log "INFO" "Rapor oluşturuldu: $LAST_REPORT_FILE"
+    return 0
+}
+
+# SHA-256 bütünlük doğrulama sonuçlarını zaman damgalı metin dosyasına kaydeder.
+generate_integrity_report() {
+    local target_dir="${1:-}"
+    local baseline_file="${2:-}"
+    local output_dir="${3:-$REPORT_DIR}"
+    local now_epoch
+    local timestamp
+    local display_time
+    local report_path
+    local status_label
+
+    if [[ ! -d "$output_dir" ]]; then
+        if ! (umask 077 && mkdir -p -- "$output_dir") 2>/dev/null; then
+            printf 'HATA: Rapor dizini oluşturulamadı: %s\n' "$output_dir" >&2
+            _report_log "ERROR" "Rapor dizini oluşturulamadı: $output_dir"
+            return 1
+        fi
+    fi
+
+    now_epoch="$(date '+%s')"
+    timestamp="$(date -d "@$now_epoch" '+%Y%m%d_%H%M%S')"
+    display_time="$(date -d "@$now_epoch" '+%Y-%m-%d %H:%M:%S')"
+
+    if ! report_path="$(_allocate_report_file "$output_dir" "$timestamp" "integrity_report")"; then
+        printf 'HATA: Benzersiz bütünlük raporu oluşturulamadı: %s\n' "$output_dir" >&2
+        _report_log "ERROR" "Benzersiz bütünlük raporu oluşturulamadı: $output_dir"
+        return 1
+    fi
+
+    case "${INTEGRITY_STATUS:-ok}" in
+        ok)
+            status_label="Sağlam (değişiklik tespit edilmedi)"
+            ;;
+        changed)
+            status_label="DEĞİŞİKLİK TESPİT EDİLDİ"
+            ;;
+        partial)
+            status_label="Kısmi (erişim engelleri nedeniyle bazı dosyalar incelenemedi)"
+            ;;
+        *)
+            status_label="Başarısız"
+            ;;
+    esac
+
+    {
+        printf 'PARDUS FILEGUARD - BÜTÜNLÜK DOĞRULAMA RAPORU\n'
+        printf '%s\n\n' "========================================"
+        printf 'Tarih: %s\n' "$display_time"
+        printf 'Taranan dizin: %s\n' "$target_dir"
+        printf 'Temel çizgi: %s\n' "$baseline_file"
+        printf 'Bütünlük durumu: %s\n\n' "$status_label"
+        printf 'ÖZET\n'
+        printf '%s\n' "----------------------------------------"
+        printf 'Doğrulanan (sağlam) dosyalar: %d\n' "${INTEGRITY_VERIFIED_COUNT:-0}"
+        printf 'Değiştirilen dosyalar: %d\n' "${#INTEGRITY_MODIFIED_FILES[@]}"
+        printf 'Silinen dosyalar: %d\n' "${#INTEGRITY_DELETED_FILES[@]}"
+        printf 'Yeni eklenen dosyalar: %d\n' "${#INTEGRITY_ADDED_FILES[@]}"
+        printf 'Erişim hataları: %d\n\n' "${#INTEGRITY_ACCESS_ERRORS[@]}"
+
+        _write_plain_section "DEĞİŞTİRİLEN DOSYALAR" "${INTEGRITY_MODIFIED_FILES[@]}"
+        _write_plain_section "SİLİNEN DOSYALAR" "${INTEGRITY_DELETED_FILES[@]}"
+        _write_plain_section "YENİ EKLENEN DOSYALAR" "${INTEGRITY_ADDED_FILES[@]}"
+
+        if [[ "${#INTEGRITY_ACCESS_ERRORS[@]}" -gt 0 ]]; then
+            _write_plain_section "ERİŞİM HATALARI" "${INTEGRITY_ACCESS_ERRORS[@]}"
+        fi
+    } > "$report_path" 2>/dev/null || {
+        printf 'HATA: Bütünlük raporuna yazılamadı: %s\n' "$report_path" >&2
+        _report_log "ERROR" "Bütünlük raporuna yazılamadı: $report_path"
+        rm -f -- "$report_path" 2>/dev/null
+        return 1
+    }
+
+    LAST_REPORT_FILE="$report_path"
+    _report_log "INFO" "Bütünlük raporu oluşturuldu: $LAST_REPORT_FILE"
     return 0
 }
