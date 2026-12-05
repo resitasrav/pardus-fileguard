@@ -187,6 +187,144 @@ cli_verify() {
     return "$verify_rc"
 }
 
+# İzin düzeltme / şablon uygulama özetini terminale yazdırır.
+print_permission_action_summary() {
+    local target_dir="$1"
+    local action_title="$2"
+    local mode="$3"
+    local action_rc="${4:-0}"
+    local mode_label
+    local group_label
+
+    if [[ "$mode" == "apply" ]]; then
+        mode_label="Uygulama (apply)"
+        group_label="Değiştirilen öğeler"
+    else
+        mode_label="Önizleme (dry-run — değişiklik yapılmadı)"
+        group_label="Değiştirilecek öğeler"
+    fi
+
+    printf 'PARDUS FILEGUARD - İZİN YÖNETİMİ\n'
+    printf '=================================\n\n'
+    printf 'Hedef dizin: %s\n' "$target_dir"
+    printf 'İşlem: %s\n' "$action_title"
+    printf 'Kip: %s\n\n' "$mode_label"
+
+    _print_file_group "$group_label" "${PERM_CHANGED_ITEMS[@]}"
+    printf 'Değişiklik gerekmeyen / atlanan öğeler: %d\n' "${PERM_SKIPPED_COUNT:-0}"
+
+    if [[ "${#PERM_FAILED_ITEMS[@]}" -gt 0 ]]; then
+        printf '\nBaşarısız işlem sayısı: %d\n' "${#PERM_FAILED_ITEMS[@]}"
+    fi
+
+    if [[ "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 ]]; then
+        printf 'Erişim hatası sayısı: %d\n' "${#SCAN_ACCESS_ERRORS[@]}"
+    fi
+
+    if [[ -n "${LAST_REPORT_FILE:-}" ]]; then
+        printf '\nRapor kaydedildi: %s\n' "$LAST_REPORT_FILE"
+    fi
+
+    if [[ "$action_rc" -eq "$SCAN_EXIT_PARTIAL" ]]; then
+        printf '\nUYARI: İşlem kısmi olarak tamamlandı (bazı öğelere erişilemedi veya değiştirilemedi).\n'
+    elif [[ "$mode" == "dry-run" ]]; then
+        printf '\nÖnizleme tamamlandı. Değişiklikleri uygulamak için --apply ekleyin.\n'
+    else
+        printf '\nİzin güncelleme işlemi tamamlandı.\n'
+    fi
+}
+
+# --fix komutu için herkese yazılabilir dosyaları önizler veya düzeltir.
+cli_fix() {
+    local target_dir="${1:-}"
+    local mode_flag="${2:-}"
+    local mode="dry-run"
+    local action_rc=0
+
+    if [[ "$#" -eq 0 || -z "$target_dir" ]]; then
+        printf 'HATA: --fix parametresi için hedef dizin belirtilmelidir.\n' >&2
+        printf 'Kullanım: ./main.sh --fix <hedef_dizin> [--dry-run|--apply]\n' >&2
+        if declare -F log_error >/dev/null 2>&1; then
+            log_error "--fix parametresi için hedef dizin verilmedi."
+        fi
+        return 1
+    fi
+
+    if [[ "$#" -gt 2 ]]; then
+        printf 'HATA: --fix için beklenmeyen ek parametre: %s\n' "$3" >&2
+        printf 'Kullanım: ./main.sh --fix <hedef_dizin> [--dry-run|--apply]\n' >&2
+        return 1
+    fi
+
+    case "$mode_flag" in
+        ""|--dry-run)
+            mode="dry-run"
+            ;;
+        --apply)
+            mode="apply"
+            ;;
+        *)
+            printf 'HATA: Geçersiz kip parametresi: %s (--dry-run veya --apply kullanın)\n' "$mode_flag" >&2
+            return 1
+            ;;
+    esac
+
+    fix_world_writable "$target_dir" "$mode" || action_rc=$?
+    if [[ "$action_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    generate_permission_action_report "$target_dir" "Herkese yazılabilir dosyaları düzeltme (o-w)" "$mode" || return "$SCAN_EXIT_ERROR"
+    print_permission_action_summary "$target_dir" "Herkese yazılabilir dosyaları düzeltme (o-w)" "$mode" "$action_rc"
+    return "$action_rc"
+}
+
+# --template komutu için güvenli izin şablonu uygular veya önizler.
+cli_template() {
+    local target_dir="${1:-}"
+    local template_name="${2:-}"
+    local mode_flag="${3:-}"
+    local mode="dry-run"
+    local action_rc=0
+
+    if [[ "$#" -lt 2 || -z "$target_dir" || -z "$template_name" ]]; then
+        printf 'HATA: --template parametresi için hedef dizin ve şablon adı belirtilmelidir.\n' >&2
+        printf 'Kullanım: ./main.sh --template <hedef_dizin> <strict|standard|shared> [--dry-run|--apply]\n' >&2
+        if declare -F log_error >/dev/null 2>&1; then
+            log_error "--template için eksik parametre verildi."
+        fi
+        return 1
+    fi
+
+    if [[ "$#" -gt 3 ]]; then
+        printf 'HATA: --template için beklenmeyen ek parametre: %s\n' "$4" >&2
+        printf 'Kullanım: ./main.sh --template <hedef_dizin> <strict|standard|shared> [--dry-run|--apply]\n' >&2
+        return 1
+    fi
+
+    case "$mode_flag" in
+        ""|--dry-run)
+            mode="dry-run"
+            ;;
+        --apply)
+            mode="apply"
+            ;;
+        *)
+            printf 'HATA: Geçersiz kip parametresi: %s (--dry-run veya --apply kullanın)\n' "$mode_flag" >&2
+            return 1
+            ;;
+    esac
+
+    apply_permission_template "$target_dir" "$template_name" "$mode" || action_rc=$?
+    if [[ "$action_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    generate_permission_action_report "$target_dir" "Güvenli izin şablonu: $template_name" "$mode" || return "$SCAN_EXIT_ERROR"
+    print_permission_action_summary "$target_dir" "Güvenli izin şablonu: $template_name" "$mode" "$action_rc"
+    return "$action_rc"
+}
+
 # --cli alt komutlarını yönlendirir.
 cli_run() {
     case "${1:-}" in
@@ -194,12 +332,22 @@ cli_run() {
             printf 'CLI modu seçildi.\n'
             printf 'Kullanım:\n'
             printf '  ./main.sh --scan <hedef_dizin>\n'
+            printf '  ./main.sh --fix <hedef_dizin> [--dry-run|--apply]\n'
+            printf '  ./main.sh --template <hedef_dizin> <strict|standard|shared> [--dry-run|--apply]\n'
             printf '  ./main.sh --baseline <hedef_dizin> [çıktı_dosyası]\n'
             printf '  ./main.sh --verify <hedef_dizin> <temel_çizgi_dosyası>\n'
             ;;
         --scan)
             shift
             cli_scan "$@"
+            ;;
+        --fix)
+            shift
+            cli_fix "$@"
+            ;;
+        --template)
+            shift
+            cli_template "$@"
             ;;
         --baseline)
             shift

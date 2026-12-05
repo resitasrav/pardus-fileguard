@@ -244,3 +244,91 @@ generate_integrity_report() {
     _report_log "INFO" "Bütünlük raporu oluşturuldu: $LAST_REPORT_FILE"
     return 0
 }
+
+# İzin düzeltme veya şablon uygulama sonuçlarını zaman damgalı rapora kaydeder.
+generate_permission_action_report() {
+    local target_dir="${1:-}"
+    local action_title="${2:-İzin İşlemi}"
+    local mode="${3:-dry-run}"
+    local output_dir="${4:-$REPORT_DIR}"
+    local now_epoch
+    local timestamp
+    local display_time
+    local report_path
+    local mode_label
+    local status_label
+    local section_title
+
+    if [[ ! -d "$output_dir" ]]; then
+        if ! (umask 077 && mkdir -p -- "$output_dir") 2>/dev/null; then
+            printf 'HATA: Rapor dizini oluşturulamadı: %s\n' "$output_dir" >&2
+            _report_log "ERROR" "Rapor dizini oluşturulamadı: $output_dir"
+            return 1
+        fi
+    fi
+
+    now_epoch="$(date '+%s')"
+    timestamp="$(date -d "@$now_epoch" '+%Y%m%d_%H%M%S')"
+    display_time="$(date -d "@$now_epoch" '+%Y-%m-%d %H:%M:%S')"
+
+    if ! report_path="$(_allocate_report_file "$output_dir" "$timestamp" "permission_action")"; then
+        printf 'HATA: Benzersiz işlem raporu oluşturulamadı: %s\n' "$output_dir" >&2
+        _report_log "ERROR" "Benzersiz işlem raporu oluşturulamadı: $output_dir"
+        return 1
+    fi
+
+    if [[ "$mode" == "apply" ]]; then
+        mode_label="Uygulama (apply)"
+        section_title="DEĞİŞTİRİLEN ÖĞELER"
+    else
+        mode_label="Önizleme (dry-run - değişiklik yapılmadı)"
+        section_title="DEĞİŞTİRİLECEK ÖĞELER (ÖNİZLEME)"
+    fi
+
+    case "${PERM_ACTION_STATUS:-ok}" in
+        ok)
+            status_label="Tamamlandı"
+            ;;
+        partial)
+            status_label="Kısmi (bazı öğelerde erişim/değişiklik hatası oluştu)"
+            ;;
+        *)
+            status_label="Başarısız"
+            ;;
+    esac
+
+    {
+        printf 'PARDUS FILEGUARD - İZİN YÖNETİMİ RAPORU\n'
+        printf '%s\n\n' "========================================"
+        printf 'Tarih: %s\n' "$display_time"
+        printf 'Hedef dizin: %s\n' "$target_dir"
+        printf 'İşlem: %s\n' "$action_title"
+        printf 'Çalışma kipi: %s\n' "$mode_label"
+        printf 'Durum: %s\n\n' "$status_label"
+        printf 'ÖZET\n'
+        printf '%s\n' "----------------------------------------"
+        printf 'Etkilenen öğe sayısı: %d\n' "${#PERM_CHANGED_ITEMS[@]}"
+        printf 'Değişiklik gerekmeyen/atlanan öğe sayısı: %d\n' "${PERM_SKIPPED_COUNT:-0}"
+        printf 'Başarısız işlem sayısı: %d\n' "${#PERM_FAILED_ITEMS[@]}"
+        printf 'Erişim hatası sayısı: %d\n\n' "${#SCAN_ACCESS_ERRORS[@]}"
+
+        _write_plain_section "$section_title" "${PERM_CHANGED_ITEMS[@]}"
+
+        if [[ "${#PERM_FAILED_ITEMS[@]}" -gt 0 ]]; then
+            _write_plain_section "BAŞARISIZ İŞLEMLER" "${PERM_FAILED_ITEMS[@]}"
+        fi
+
+        if [[ "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 ]]; then
+            _write_plain_section "ERİŞİM HATALARI" "${SCAN_ACCESS_ERRORS[@]}"
+        fi
+    } > "$report_path" 2>/dev/null || {
+        printf 'HATA: İşlem raporuna yazılamadı: %s\n' "$report_path" >&2
+        _report_log "ERROR" "İşlem raporuna yazılamadı: $report_path"
+        rm -f -- "$report_path" 2>/dev/null
+        return 1
+    }
+
+    LAST_REPORT_FILE="$report_path"
+    _report_log "INFO" "İzin yönetimi raporu oluşturuldu: $LAST_REPORT_FILE"
+    return 0
+}

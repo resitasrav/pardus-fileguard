@@ -51,6 +51,9 @@ load_config() {
                 BASELINE_PREFIX)
                     [[ -n "$val" ]] && BASELINE_PREFIX="$val"
                     ;;
+                DEFAULT_TEMPLATE)
+                    [[ -n "$val" ]] && DEFAULT_TEMPLATE="$val"
+                    ;;
             esac
         fi
     done < "$cfg_path"
@@ -82,17 +85,19 @@ source "$PROJECT_ROOT/interfaces/cli.sh"
 trap cleanup_permission_temp_files EXIT INT TERM
 
 show_help() {
-    printf '==================================================\n'
-    printf '                 PARDUS FILEGUARD                 \n'
-    printf '==================================================\n'
+    printf '============================================================\n'
+    printf '                      PARDUS FILEGUARD                      \n'
+    printf '============================================================\n'
     printf 'Kullanım:\n'
-    printf '  ./main.sh --help                          Yardım menüsü\n'
-    printf '  ./main.sh --scan <dizin>                  Hedef dizinde izin taraması yap\n'
-    printf '  ./main.sh --baseline <dizin> [dosya]      SHA-256 temel çizgisi oluştur\n'
-    printf '  ./main.sh --verify <dizin> <baseline>     SHA-256 bütünlük doğrulaması yap\n'
-    printf '  ./main.sh --cli                           Komut satırı modu\n'
-    printf '  ./main.sh --tui                           Terminal arayüzü\n'
-    printf '  ./main.sh --gui                           Grafik arayüz\n'
+    printf '  ./main.sh --help                                  Yardım menüsü\n'
+    printf '  ./main.sh --scan <dizin>                          Hedef dizinde izin taraması yap\n'
+    printf '  ./main.sh --fix <dizin> [--dry-run|--apply]       Herkese yazılabilir dosyaları düzelt\n'
+    printf '  ./main.sh --template <dizin> <şablon> [--apply]   Güvenli izin şablonu uygula (strict|standard|shared)\n'
+    printf '  ./main.sh --baseline <dizin> [dosya]              SHA-256 temel çizgisi oluştur\n'
+    printf '  ./main.sh --verify <dizin> <baseline>             SHA-256 bütünlük doğrulaması yap\n'
+    printf '  ./main.sh --cli                                   Komut satırı modu\n'
+    printf '  ./main.sh --tui                                   Terminal arayüzü\n'
+    printf '  ./main.sh --gui                                   Grafik arayüz\n'
 }
 
 _reject_extra_args() {
@@ -118,6 +123,14 @@ case "${1:-}" in
     --scan)
         shift
         cli_scan "$@"
+        ;;
+    --fix)
+        shift
+        cli_fix "$@"
+        ;;
+    --template)
+        shift
+        cli_template "$@"
         ;;
     --baseline)
         shift
