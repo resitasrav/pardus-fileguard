@@ -424,6 +424,118 @@ else
     fail "Kısmi temel çizgi uyarısı gösterilmedi"
 fi
 
+# 11. Güvenli izin düzeltme (--fix) testleri
+fix_dir="$TEST_ENV_DIR/fix_target"
+fix_outside="$TEST_ENV_DIR/fix_outside"
+mkdir -p "$fix_dir" "$fix_outside"
+printf 'acik metin\n' > "$fix_dir/acik dosya.txt"
+printf '#!/bin/bash\necho hi\n' > "$fix_dir/acik_betik.sh"
+printf 'normal\n' > "$fix_dir/normal.txt"
+printf 'disaridaki\n' > "$fix_outside/dis.txt"
+chmod 666 "$fix_dir/acik dosya.txt"
+chmod 777 "$fix_dir/acik_betik.sh"
+chmod 644 "$fix_dir/normal.txt"
+chmod 666 "$fix_outside/dis.txt"
+ln -s "$fix_outside/dis.txt" "$fix_dir/dis_link.txt"
+
+# Varsayılan önizleme (dry-run) izinleri değiştirmemeli
+fix_dry_out="$(run_main --fix "$fix_dir" 2>&1)"
+fix_dry_rc=$?
+assert_eq "$fix_dry_rc" "0" "--fix varsayılan önizleme 0 dönmeli"
+if printf '%s\n' "$fix_dry_out" | grep -q "Değiştirilecek öğeler: 2" \
+    && printf '%s\n' "$fix_dry_out" | grep -q "Önizleme tamamlandı"; then
+    pass "--fix önizlemesi 2 herkese yazılabilir dosyayı listeledi"
+else
+    fail "--fix önizleme çıktısı beklenenden farklı"
+fi
+assert_eq "$(stat -c '%a' -- "$fix_dir/acik dosya.txt")" "666" "--fix dry-run dosya iznini değiştirmemeli"
+
+# --apply ile düzeltme
+fix_apply_out="$(run_main --fix "$fix_dir" --apply 2>&1)"
+fix_apply_rc=$?
+assert_eq "$fix_apply_rc" "0" "--fix --apply 0 dönmeli"
+assert_eq "$(stat -c '%a' -- "$fix_dir/acik dosya.txt")" "664" "--fix --apply 666 -> 664 yapmalı"
+assert_eq "$(stat -c '%a' -- "$fix_dir/acik_betik.sh")" "775" "--fix --apply 777 -> 775 yapmalı"
+assert_eq "$(stat -c '%a' -- "$fix_dir/normal.txt")" "644" "--fix --apply normal dosyaya dokunmamalı"
+assert_eq "$(stat -c '%a' -- "$fix_outside/dis.txt")" "666" "--fix symlink hedefindeki dış dosyaya dokunmamalı"
+
+fix_rep_line="$(printf '%s\n' "$fix_apply_out" | grep '^Rapor kaydedildi: ' || true)"
+fix_rep_file="${fix_rep_line#Rapor kaydedildi: }"
+if [[ -n "$fix_rep_file" && -f "$fix_rep_file" ]] \
+    && grep -q "DEĞİŞTİRİLEN ÖĞELER (2)" "$fix_rep_file"; then
+    pass "--fix işlem raporu doğru içerikle oluşturuldu"
+    assert_eq "$(stat -c '%a' -- "$fix_rep_file")" "600" "İzin işlem raporu 600 izinli olmalı"
+else
+    fail "--fix işlem raporu doğrulanamadı"
+fi
+
+# 12. Güvenli izin şablonu (--template) testleri
+tpl_dir="$TEST_ENV_DIR/template_target"
+mkdir -p "$tpl_dir/alt klasor"
+printf 'belge\n' > "$tpl_dir/belge.txt"
+printf '#!/bin/bash\necho calis\n' > "$tpl_dir/arac"
+printf 'not\n' > "$tpl_dir/alt klasor/not.txt"
+chmod 666 "$tpl_dir/belge.txt"
+chmod 777 "$tpl_dir/arac"
+chmod 666 "$tpl_dir/alt klasor/not.txt"
+
+# dry-run izinleri değiştirmemeli
+tpl_dry_out="$(run_main --template "$tpl_dir" strict 2>&1)"
+tpl_dry_rc=$?
+assert_eq "$tpl_dry_rc" "0" "--template strict önizleme 0 dönmeli"
+if printf '%s\n' "$tpl_dry_out" | grep -q "Önizleme tamamlandı"; then
+    pass "--template varsayılan olarak önizleme kipinde çalıştı"
+else
+    fail "--template önizleme mesajı görünmedi"
+fi
+assert_eq "$(stat -c '%a' -- "$tpl_dir/belge.txt")" "666" "--template dry-run dosya iznini değiştirmemeli"
+
+# strict --apply (dizin 700, dosya 600, betik 700)
+run_main --template "$tpl_dir" strict --apply >/dev/null 2>&1
+assert_eq "$?" "0" "--template strict --apply 0 dönmeli"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/alt klasor")" "700" "strict şablonunda dizin 700 olmalı"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/belge.txt")" "600" "strict şablonunda normal dosya 600 olmalı"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/arac")" "700" "strict şablonunda çalıştırılabilir betik 700 olmalı"
+
+# shared --apply (dizin 750, dosya 640, betik 750)
+run_main --template "$tpl_dir" shared --apply >/dev/null 2>&1
+assert_eq "$?" "0" "--template shared --apply 0 dönmeli"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/alt klasor")" "750" "shared şablonunda dizin 750 olmalı"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/belge.txt")" "640" "shared şablonunda normal dosya 640 olmalı"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/arac")" "750" "shared şablonunda çalıştırılabilir betik 750 olmalı"
+
+# standard --apply (dizin 755, dosya 644, betik 755)
+run_main --template "$tpl_dir" standard --apply >/dev/null 2>&1
+assert_eq "$?" "0" "--template standard --apply 0 dönmeli"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/alt klasor")" "755" "standard şablonunda dizin 755 olmalı"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/belge.txt")" "644" "standard şablonunda normal dosya 644 olmalı"
+assert_eq "$(stat -c '%a' -- "$tpl_dir/arac")" "755" "standard şablonunda çalıştırılabilir betik 755 olmalı"
+
+# 13. Güvenlik engeli ve geçersiz parametre testleri (--fix / --template)
+sys_fix_out="$(run_main --fix /etc 2>&1)"
+assert_eq "$?" "1" "Kritik sistem dizininde (--fix /etc) 1 dönmeli"
+if printf '%s\n' "$sys_fix_out" | grep -q "kritik sistem dizininde izin değişikliği engellendi"; then
+    pass "Kritik sistem dizini güvenlik engeli doğrulandı"
+else
+    fail "Sistem dizini güvenlik engeli mesajı beklenenden farklı"
+fi
+
+bad_tpl_out="$(run_main --template "$tpl_dir" gecersiz 2>&1)"
+assert_eq "$?" "1" "Geçersiz şablon adında 1 dönmeli"
+if printf '%s\n' "$bad_tpl_out" | grep -q "Geçersiz izin şablonu"; then
+    pass "Geçersiz şablon adı için açıklayıcı hata üretildi"
+else
+    fail "Geçersiz şablon hata mesajı beklenenden farklı"
+fi
+
+bad_mode_out="$(run_main --fix "$fix_dir" --yanlis 2>&1)"
+assert_eq "$?" "1" "Geçersiz --fix kipinde 1 dönmeli"
+if printf '%s\n' "$bad_mode_out" | grep -q "Geçersiz kip parametresi"; then
+    pass "Geçersiz kip parametresi için açıklayıcı hata üretildi"
+else
+    fail "Geçersiz kip hata mesajı beklenenden farklı"
+fi
+
 printf '\n=== TEST ÖZETİ: %d başarılı, %d başarısız (toplam %d) ===\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$((PASS_COUNT + FAIL_COUNT))"
 [[ "$FAIL_COUNT" -eq 0 ]]
