@@ -15,8 +15,15 @@ EXECUTABLE_SCRIPTS=()
 SCAN_ACCESS_ERRORS=()
 SCAN_STATUS="idle"
 
+# İzin düzeltme ve şablon uygulama sonuçları (CLI, TUI ve GUI ortak)
+PERM_CHANGED_ITEMS=()
+PERM_FAILED_ITEMS=()
+PERM_SKIPPED_COUNT=0
+PERM_ACTION_STATUS="idle"
+
 # Çalıştırılabilir betik uzantıları (config/settings.conf ile özelleştirilebilir)
 : "${SCRIPT_EXTENSIONS:=sh bash zsh ksh dash py pl rb awk php}"
+: "${DEFAULT_TEMPLATE:=standard}"
 
 # Kesinti durumunda temizlenecek geçici dosyalar
 _PERM_TEMP_FILES=()
@@ -379,5 +386,243 @@ run_permission_scan() {
 
     SCAN_STATUS="ok"
     _perm_log "INFO" "Tarama tamamlandı: $target_dir (durum=$SCAN_STATUS, yazılabilir=${#WORLD_WRITABLE_FILES[@]}, sahipsiz=${#UNOWNED_FILES[@]}, betik=${#EXECUTABLE_SCRIPTS[@]}, hata=0)"
+    return "$SCAN_EXIT_OK"
+}
+
+# Kritik sistem dizinlerinde izin değişikliği yapılmasını engeller.
+_validate_safe_modify_dir() {
+    local target_dir="${1:-}"
+    local resolved_dir
+
+    validate_target_dir "$target_dir" || return "$SCAN_EXIT_ERROR"
+
+    resolved_dir="$(cd -P -- "$target_dir" 2>/dev/null && pwd -P)" || {
+        printf 'HATA: Hedef dizinin gerçek yolu çözümlenemedi: %s\n' "$target_dir" >&2
+        _perm_log "ERROR" "Hedef dizinin gerçek yolu çözümlenemedi: $target_dir"
+        return "$SCAN_EXIT_ERROR"
+    }
+
+    case "$resolved_dir" in
+        /|/bin|/bin/*|/boot|/boot/*|/dev|/dev/*|/etc|/etc/*|/lib|/lib/*|/lib64|/lib64/*|/proc|/proc/*|/root|/root/*|/run|/run/*|/sbin|/sbin/*|/sys|/sys/*|/usr|/usr/*|/var|/var/*)
+            printf 'HATA: Güvenlik nedeniyle kritik sistem dizininde izin değişikliği engellendi: %s\n' "$resolved_dir" >&2
+            _perm_log "ERROR" "Kritik sistem dizininde izin değişikliği engellendi: $resolved_dir"
+            return "$SCAN_EXIT_ERROR"
+            ;;
+    esac
+
+    return 0
+}
+
+# Şablon adına göre dizin, normal dosya ve betik izinlerini döndürür.
+_resolve_template_modes() {
+    local template_name="$1"
+
+    case "$template_name" in
+        strict)
+            printf '700 600 700'
+            ;;
+        standard)
+            printf '755 644 755'
+            ;;
+        shared)
+            printf '750 640 750'
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Herkese yazılabilir normal dosyalardan diğerlerinin yazma iznini (o-w) kaldırır.
+# Kullanım: fix_world_writable <hedef_dizin> [dry-run|apply]
+# Dönüş kodları: 0 = tam, 2 = kısmi, 1 = hata.
+fix_world_writable() {
+    local target_dir="${1:-}"
+    local mode="${2:-dry-run}"
+    local scan_rc=0
+    local file_path
+    local current_mode
+    local current_oct
+    local new_oct
+    local target_mode
+
+    PERM_CHANGED_ITEMS=()
+    PERM_FAILED_ITEMS=()
+    PERM_SKIPPED_COUNT=0
+    PERM_ACTION_STATUS="error"
+
+    if [[ "$mode" != "dry-run" && "$mode" != "apply" ]]; then
+        printf 'HATA: Geçersiz çalışma kipi: %s (dry-run veya apply olmalı)\n' "$mode" >&2
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    _validate_safe_modify_dir "$target_dir" || return "$SCAN_EXIT_ERROR"
+
+    _perm_log "INFO" "Herkese yazılabilir dosya düzeltme başlatıldı: $target_dir (kip=$mode)"
+
+    scan_world_writable "$target_dir" || scan_rc=$?
+    if [[ "$scan_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    for file_path in "${WORLD_WRITABLE_FILES[@]}"; do
+        # Ek güvenlik: sembolik bağlantılara asla chmod uygulama
+        if [[ -L "$file_path" || ! -f "$file_path" ]]; then
+            PERM_SKIPPED_COUNT=$((PERM_SKIPPED_COUNT + 1))
+            continue
+        fi
+
+        current_mode="$(stat -c '%a' -- "$file_path" 2>/dev/null)" || {
+            PERM_FAILED_ITEMS+=("İzin bilgisi okunamadı: $file_path")
+            _perm_log "WARN" "İzin bilgisi okunamadı: $file_path"
+            continue
+        }
+
+        current_oct=$((8#$current_mode))
+        new_oct=$((current_oct & ~8#0002))
+        printf -v target_mode '%03o' "$new_oct"
+
+        if [[ "$mode" == "apply" ]]; then
+            if chmod o-w -- "$file_path" 2>/dev/null; then
+                PERM_CHANGED_ITEMS+=("[$current_mode -> $target_mode] $file_path")
+                _perm_log "INFO" "İzin düzeltildi ($current_mode -> $target_mode): $file_path"
+            else
+                PERM_FAILED_ITEMS+=("İzin değiştirilemedi (chmod başarısız): $file_path")
+                printf 'UYARI: İzin değiştirilemedi: %s\n' "$file_path" >&2
+                _perm_log "WARN" "İzin değiştirilemedi: $file_path"
+            fi
+        else
+            PERM_CHANGED_ITEMS+=("[$current_mode -> $target_mode] $file_path")
+        fi
+    done
+
+    if [[ "$scan_rc" -eq "$SCAN_EXIT_PARTIAL" || "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 || "${#PERM_FAILED_ITEMS[@]}" -gt 0 ]]; then
+        PERM_ACTION_STATUS="partial"
+        _perm_log "WARN" "Herkese yazılabilir düzeltme kısmi tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]}, başarısız=${#PERM_FAILED_ITEMS[@]})"
+        return "$SCAN_EXIT_PARTIAL"
+    fi
+
+    PERM_ACTION_STATUS="ok"
+    _perm_log "INFO" "Herkese yazılabilir düzeltme tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]})"
+    return "$SCAN_EXIT_OK"
+}
+
+# Hedef dizine güvenli izin şablonu (strict, standard, shared) uygular.
+# Kullanım: apply_permission_template <hedef_dizin> <şablon> [dry-run|apply]
+# Dönüş kodları: 0 = tam, 2 = kısmi, 1 = hata.
+apply_permission_template() {
+    local target_dir="${1:-}"
+    local template_name="${2:-$DEFAULT_TEMPLATE}"
+    local mode="${3:-dry-run}"
+    local modes_str
+    local dir_mode
+    local file_mode
+    local script_mode
+    local search_dir
+    local out_file
+    local err_file
+    local find_rc=0
+    local err_rc=0
+    local item_path
+    local current_mode
+    local target_mode
+
+    PERM_CHANGED_ITEMS=()
+    PERM_FAILED_ITEMS=()
+    PERM_SKIPPED_COUNT=0
+    SCAN_ACCESS_ERRORS=()
+    PERM_ACTION_STATUS="error"
+
+    if [[ "$mode" != "dry-run" && "$mode" != "apply" ]]; then
+        printf 'HATA: Geçersiz çalışma kipi: %s (dry-run veya apply olmalı)\n' "$mode" >&2
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    if ! modes_str="$(_resolve_template_modes "$template_name")"; then
+        printf 'HATA: Geçersiz izin şablonu: %s (geçerli şablonlar: strict, standard, shared)\n' "$template_name" >&2
+        _perm_log "ERROR" "Geçersiz izin şablonu: $template_name"
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    read -r dir_mode file_mode script_mode <<< "$modes_str"
+
+    _validate_safe_modify_dir "$target_dir" || return "$SCAN_EXIT_ERROR"
+
+    _perm_log "INFO" "İzin şablonu başlatıldı: $target_dir (şablon=$template_name, kip=$mode)"
+
+    search_dir="$(_safe_find_path "$target_dir")"
+    out_file="$(_create_temp_file)" || return "$SCAN_EXIT_ERROR"
+    err_file="$(_create_temp_file)" || {
+        _remove_temp_file "$out_file"
+        return "$SCAN_EXIT_ERROR"
+    }
+
+    # -depth ile önce iç dosyalar, sonra kapsayan dizinler işlenir; iç symlink'ler takip edilmez
+    find -H "$search_dir" -depth \( -type d -o -type f \) -print0 >"$out_file" 2>"$err_file" || find_rc=$?
+
+    _process_find_errors "$err_file" "$find_rc" || err_rc=$?
+
+    if [[ "$err_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        _remove_temp_file "$out_file"
+        _remove_temp_file "$err_file"
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    while IFS= read -r -d '' item_path; do
+        # Başlangıç hedefi dışındaki sembolik bağlantıları kesinlikle atla
+        if [[ "$item_path" != "$search_dir" && -L "$item_path" ]]; then
+            PERM_SKIPPED_COUNT=$((PERM_SKIPPED_COUNT + 1))
+            continue
+        fi
+
+        if [[ -d "$item_path" ]]; then
+            target_mode="$dir_mode"
+        elif [[ -f "$item_path" ]]; then
+            if is_executable_script "$item_path"; then
+                target_mode="$script_mode"
+            else
+                target_mode="$file_mode"
+            fi
+        else
+            PERM_SKIPPED_COUNT=$((PERM_SKIPPED_COUNT + 1))
+            continue
+        fi
+
+        current_mode="$(stat -L -c '%a' -- "$item_path" 2>/dev/null)" || {
+            PERM_FAILED_ITEMS+=("İzin bilgisi okunamadı: $item_path")
+            _perm_log "WARN" "İzin bilgisi okunamadı: $item_path"
+            continue
+        }
+
+        if [[ "$current_mode" == "$target_mode" ]]; then
+            PERM_SKIPPED_COUNT=$((PERM_SKIPPED_COUNT + 1))
+            continue
+        fi
+
+        if [[ "$mode" == "apply" ]]; then
+            if chmod "$target_mode" -- "$item_path" 2>/dev/null; then
+                PERM_CHANGED_ITEMS+=("[$current_mode -> $target_mode] $item_path")
+                _perm_log "INFO" "Şablon ($template_name) uygulandı ($current_mode -> $target_mode): $item_path"
+            else
+                PERM_FAILED_ITEMS+=("İzin değiştirilemedi ($target_mode): $item_path")
+                printf 'UYARI: İzin değiştirilemedi: %s\n' "$item_path" >&2
+                _perm_log "WARN" "İzin değiştirilemedi ($target_mode): $item_path"
+            fi
+        else
+            PERM_CHANGED_ITEMS+=("[$current_mode -> $target_mode] $item_path")
+        fi
+    done < "$out_file"
+
+    _remove_temp_file "$out_file"
+    _remove_temp_file "$err_file"
+
+    if [[ "$err_rc" -eq "$SCAN_EXIT_PARTIAL" || "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 || "${#PERM_FAILED_ITEMS[@]}" -gt 0 ]]; then
+        PERM_ACTION_STATUS="partial"
+        _perm_log "WARN" "İzin şablonu kısmi tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, şablon=$template_name, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]}, atlanan=$PERM_SKIPPED_COUNT, başarısız=${#PERM_FAILED_ITEMS[@]})"
+        return "$SCAN_EXIT_PARTIAL"
+    fi
+
+    PERM_ACTION_STATUS="ok"
+    _perm_log "INFO" "İzin şablonu tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, şablon=$template_name, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]}, atlanan=$PERM_SKIPPED_COUNT)"
     return "$SCAN_EXIT_OK"
 }
