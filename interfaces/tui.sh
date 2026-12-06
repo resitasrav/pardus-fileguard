@@ -5,6 +5,23 @@
 
 TUI_TITLE="Pardus FileGuard"
 
+# whiptail'in Türkçe UTF-8 karakterleri kesmeden göstermesi için yerel ayarı doğrular.
+_tui_ensure_utf8_locale() {
+    local charmap=""
+
+    if command -v locale >/dev/null 2>&1; then
+        charmap="$(locale charmap 2>/dev/null || true)"
+    fi
+
+    if [[ "$charmap" != "UTF-8" ]]; then
+        export LANG="C.UTF-8"
+        export LC_CTYPE="C.UTF-8"
+        if [[ -n "${LC_ALL:-}" ]]; then
+            export LC_ALL="C.UTF-8"
+        fi
+    fi
+}
+
 # whiptail kurulumunu ve etkileşimli terminal ortamını kontrol eder.
 _tui_check_deps() {
     if ! command -v whiptail >/dev/null 2>&1; then
@@ -18,6 +35,7 @@ _tui_check_deps() {
         return 1
     fi
 
+    _tui_ensure_utf8_locale
     return 0
 }
 

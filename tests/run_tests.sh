@@ -596,6 +596,16 @@ assert_eq "$?" "0" "Mock whiptail ile TUI tarama akışı 0 dönmeli"
 tui_rep_count="$(find "$tui_rep_dir" -maxdepth 1 -type f -name 'scan_report_*.txt' 2>/dev/null | wc -l)"
 assert_eq "$tui_rep_count" "1" "TUI tarama akışı çekirdek üzerinden 1 tarama raporu üretmeli"
 
+# C yerel ayarında _tui_ensure_utf8_locale UTF-8'e geçmeli
+tui_charmap="$(
+    LC_ALL=C LANG=C bash -c '
+        source "'"$REPO_ROOT"'/interfaces/tui.sh"
+        _tui_ensure_utf8_locale
+        locale charmap
+    ' 2>/dev/null || true
+)"
+assert_eq "$tui_charmap" "UTF-8" "TUI C/POSIX yerel ayarında otomatik UTF-8'e geçmeli"
+
 # Sahte (mock) zenity ile uçtan uca GUI izin düzeltme (önizleme -> onay -> uygulama) testi
 gui_state_file="$TEST_ENV_DIR/gui_step"
 gui_rep_dir="$TEST_ENV_DIR/gui_reports"
