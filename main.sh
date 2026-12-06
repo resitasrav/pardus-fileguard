@@ -80,6 +80,10 @@ source "$PROJECT_ROOT/core/integrity.sh"
 source "$PROJECT_ROOT/core/reporter.sh"
 # shellcheck source=interfaces/cli.sh
 source "$PROJECT_ROOT/interfaces/cli.sh"
+# shellcheck source=interfaces/tui.sh
+source "$PROJECT_ROOT/interfaces/tui.sh"
+# shellcheck source=interfaces/gui.sh
+source "$PROJECT_ROOT/interfaces/gui.sh"
 
 # Beklenmeyen kesintilerde geçici dosyaları temizle
 trap cleanup_permission_temp_files EXIT INT TERM
@@ -147,12 +151,12 @@ case "${1:-}" in
     --tui)
         shift
         _reject_extra_args "--tui" "$@" || exit 1
-        printf 'TUI modu seçildi.\n'
+        tui_run
         ;;
     --gui)
         shift
         _reject_extra_args "--gui" "$@" || exit 1
-        printf 'GUI modu seçildi.\n'
+        gui_run
         ;;
     *)
         printf 'HATA: Geçersiz veya eksik parametre!\n' >&2
