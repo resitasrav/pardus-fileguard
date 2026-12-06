@@ -536,6 +536,98 @@ else
     fail "Geçersiz kip hata mesajı beklenenden farklı"
 fi
 
+# 14. TUI ve GUI bağımlılık / argüman kontrolleri ve izole uçtan uca akış testleri
+tui_notty_out="$(run_main --tui </dev/null 2>&1)"
+assert_eq "$?" "1" "TTY olmayan ortamda --tui 1 dönmeli"
+if printf '%s\n' "$tui_notty_out" | grep -q "etkileşimli terminal (TTY)"; then
+    pass "--tui TTY eksikliği uyarısı doğrulandı"
+else
+    fail "--tui TTY eksikliği mesajı beklenenden farklı"
+fi
+
+tui_extra_out="$(run_main --tui fazladan 2>&1)"
+assert_eq "$?" "1" "--tui ek argüman aldığında 1 dönmeli"
+if printf '%s\n' "$tui_extra_out" | grep -q "ek argüman kabul etmez"; then
+    pass "--tui ek argüman reddi doğrulandı"
+else
+    fail "--tui ek argüman hata mesajı beklenenden farklı"
+fi
+
+gui_nodisp_out="$(DISPLAY="" WAYLAND_DISPLAY="" run_main --gui 2>&1)"
+assert_eq "$?" "1" "Grafik oturumu yokken --gui 1 dönmeli"
+if printf '%s\n' "$gui_nodisp_out" | grep -q "Grafik oturumu"; then
+    pass "--gui DISPLAY/WAYLAND_DISPLAY eksikliği uyarısı doğrulandı"
+else
+    fail "--gui grafik oturumu mesajı beklenenden farklı"
+fi
+
+gui_extra_out="$(run_main --gui fazladan 2>&1)"
+assert_eq "$?" "1" "--gui ek argüman aldığında 1 dönmeli"
+if printf '%s\n' "$gui_extra_out" | grep -q "ek argüman kabul etmez"; then
+    pass "--gui ek argüman reddi doğrulandı"
+else
+    fail "--gui ek argüman hata mesajı beklenenden farklı"
+fi
+
+# Sahte (mock) whiptail ile uçtan uca TUI tarama testi
+mock_bin="$TEST_ENV_DIR/mock_bin"
+mkdir -p "$mock_bin"
+tui_state_file="$TEST_ENV_DIR/tui_step"
+tui_rep_dir="$TEST_ENV_DIR/tui_reports"
+printf '0\n' > "$tui_state_file"
+
+cat > "$mock_bin/whiptail" <<EOF
+#!/bin/bash
+step="\$(cat "$tui_state_file")"
+step=\$((step + 1))
+printf '%s\n' "\$step" > "$tui_state_file"
+case "\$step" in
+    1) printf '1' >&2 ;;
+    2) printf '%s' "$SAMPLE_DIR" >&2 ;;
+    3) exit 0 ;;
+    *) printf '0' >&2 ;;
+esac
+EOF
+chmod 700 "$mock_bin/whiptail"
+
+PATH="$mock_bin:$PATH" FILEGUARD_FORCE_TUI=1 LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$tui_rep_dir" BASELINE_DIR="$TEST_BASELINE_DIR" \
+    "$REPO_ROOT/main.sh" --tui >/dev/null 2>&1
+assert_eq "$?" "0" "Mock whiptail ile TUI tarama akışı 0 dönmeli"
+tui_rep_count="$(find "$tui_rep_dir" -maxdepth 1 -type f -name 'scan_report_*.txt' 2>/dev/null | wc -l)"
+assert_eq "$tui_rep_count" "1" "TUI tarama akışı çekirdek üzerinden 1 tarama raporu üretmeli"
+
+# Sahte (mock) zenity ile uçtan uca GUI izin düzeltme (önizleme -> onay -> uygulama) testi
+gui_state_file="$TEST_ENV_DIR/gui_step"
+gui_rep_dir="$TEST_ENV_DIR/gui_reports"
+gui_fix_dir="$TEST_ENV_DIR/gui_fix_target"
+mkdir -p "$gui_fix_dir"
+printf 'gui acik dosya\n' > "$gui_fix_dir/acik.txt"
+chmod 666 "$gui_fix_dir/acik.txt"
+printf '0\n' > "$gui_state_file"
+
+cat > "$mock_bin/zenity" <<EOF
+#!/bin/bash
+step="\$(cat "$gui_state_file")"
+step=\$((step + 1))
+printf '%s\n' "\$step" > "$gui_state_file"
+case "\$step" in
+    1) printf 'fix\n' ;;
+    2) printf '%s\n' "$gui_fix_dir" ;;
+    3) exit 0 ;;
+    4) exit 0 ;;
+    5) exit 0 ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod 700 "$mock_bin/zenity"
+
+PATH="$mock_bin:$PATH" FILEGUARD_FORCE_GUI=1 LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$gui_rep_dir" BASELINE_DIR="$TEST_BASELINE_DIR" \
+    "$REPO_ROOT/main.sh" --gui >/dev/null 2>&1
+assert_eq "$?" "0" "Mock zenity ile GUI izin düzeltme akışı 0 dönmeli"
+assert_eq "$(stat -c '%a' -- "$gui_fix_dir/acik.txt")" "664" "GUI onaylı düzeltme 666 -> 664 uygulamalı"
+gui_rep_count="$(find "$gui_rep_dir" -maxdepth 1 -type f -name 'permission_action_*.txt' 2>/dev/null | wc -l)"
+assert_eq "$gui_rep_count" "2" "GUI düzeltme akışı önizleme ve uygulama için 2 rapor üretmeli"
+
 printf '\n=== TEST ÖZETİ: %d başarılı, %d başarısız (toplam %d) ===\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$((PASS_COUNT + FAIL_COUNT))"
 [[ "$FAIL_COUNT" -eq 0 ]]
