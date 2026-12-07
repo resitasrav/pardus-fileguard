@@ -54,6 +54,9 @@ load_config() {
                 DEFAULT_TEMPLATE)
                     [[ -n "$val" ]] && DEFAULT_TEMPLATE="$val"
                     ;;
+                DEFAULT_CRON_SCHEDULE)
+                    [[ -n "$val" ]] && DEFAULT_CRON_SCHEDULE="$val"
+                    ;;
             esac
         fi
     done < "$cfg_path"
@@ -78,6 +81,8 @@ source "$PROJECT_ROOT/core/permissions.sh"
 source "$PROJECT_ROOT/core/integrity.sh"
 # shellcheck source=core/reporter.sh
 source "$PROJECT_ROOT/core/reporter.sh"
+# shellcheck source=core/cron.sh
+source "$PROJECT_ROOT/core/cron.sh"
 # shellcheck source=interfaces/cli.sh
 source "$PROJECT_ROOT/interfaces/cli.sh"
 # shellcheck source=interfaces/tui.sh
@@ -99,6 +104,7 @@ show_help() {
     printf '  ./main.sh --template <dizin> <şablon> [--apply]   Güvenli izin şablonu uygula (strict|standard|shared)\n'
     printf '  ./main.sh --baseline <dizin> [dosya]              SHA-256 temel çizgisi oluştur\n'
     printf '  ./main.sh --verify <dizin> <baseline>             SHA-256 bütünlük doğrulaması yap\n'
+    printf '  ./main.sh --cron <list|add|remove> [argümanlar]   Zamanlanmış taramaları (cron) yönet\n'
     printf '  ./main.sh --cli                                   Komut satırı modu\n'
     printf '  ./main.sh --tui                                   Terminal arayüzü\n'
     printf '  ./main.sh --gui                                   Grafik arayüz\n'
@@ -143,6 +149,10 @@ case "${1:-}" in
     --verify)
         shift
         cli_verify "$@"
+        ;;
+    --cron)
+        shift
+        cli_cron "$@"
         ;;
     --cli)
         shift

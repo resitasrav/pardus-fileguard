@@ -325,6 +325,67 @@ cli_template() {
     return "$action_rc"
 }
 
+# --cron alt komutlarını yönetir (list, add, remove).
+cli_cron() {
+    local subcmd="${1:-}"
+    local job
+
+    case "$subcmd" in
+        list)
+            if [[ "$#" -gt 1 ]]; then
+                printf 'HATA: --cron list ek argüman kabul etmez: %s\n' "$2" >&2
+                return 1
+            fi
+            cron_list_jobs || return 1
+            printf 'PARDUS FILEGUARD - ZAMANLANMIŞ TARAMALAR (CRON)\n'
+            printf '===============================================\n\n'
+            if [[ "${#CRON_JOBS[@]}" -eq 0 ]]; then
+                printf 'Kayıtlı Pardus FileGuard cron görevi bulunamadı.\n'
+            else
+                printf 'Kayıtlı görev sayısı: %d\n' "${#CRON_JOBS[@]}"
+                for job in "${CRON_JOBS[@]}"; do
+                    printf '  - %s\n' "$job"
+                done
+            fi
+            ;;
+        add)
+            shift
+            if [[ "$#" -lt 1 || -z "${1:-}" ]]; then
+                printf 'HATA: --cron add için hedef dizin belirtilmelidir.\n' >&2
+                printf 'Kullanım: ./main.sh --cron add <hedef_dizin> [hourly|daily|weekly|"0 3 * * *"]\n' >&2
+                return 1
+            fi
+            if [[ "$#" -gt 2 ]]; then
+                printf 'HATA: --cron add için beklenmeyen ek parametre: %s\n' "$3" >&2
+                return 1
+            fi
+            cron_add_job "$1" "${2:-$DEFAULT_CRON_SCHEDULE}" || return 1
+            printf 'Cron görevi hazırlandı: %s (%s)\n' "$1" "${2:-$DEFAULT_CRON_SCHEDULE}"
+            ;;
+        remove)
+            if [[ "$#" -gt 1 ]]; then
+                printf 'HATA: --cron remove ek argüman kabul etmez: %s\n' "$2" >&2
+                return 1
+            fi
+            cron_list_jobs || return 1
+            if [[ "${#CRON_JOBS[@]}" -eq 0 ]]; then
+                printf 'Kaldırılacak Pardus FileGuard cron görevi bulunamadı.\n'
+                return 0
+            fi
+            cron_remove_jobs || return 1
+            printf 'Tüm Pardus FileGuard cron görevleri kaldırıldı (%d adet).\n' "${#CRON_JOBS[@]}"
+            ;;
+        *)
+            printf 'HATA: Geçersiz veya eksik --cron alt komutu: %s\n' "${subcmd:-<boş>}" >&2
+            printf 'Kullanım:\n' >&2
+            printf '  ./main.sh --cron list\n' >&2
+            printf '  ./main.sh --cron add <hedef_dizin> [hourly|daily|weekly|"0 3 * * *"]\n' >&2
+            printf '  ./main.sh --cron remove\n' >&2
+            return 1
+            ;;
+    esac
+}
+
 # --cli alt komutlarını yönlendirir.
 cli_run() {
     case "${1:-}" in
@@ -336,6 +397,7 @@ cli_run() {
             printf '  ./main.sh --template <hedef_dizin> <strict|standard|shared> [--dry-run|--apply]\n'
             printf '  ./main.sh --baseline <hedef_dizin> [çıktı_dosyası]\n'
             printf '  ./main.sh --verify <hedef_dizin> <temel_çizgi_dosyası>\n'
+            printf '  ./main.sh --cron <list|add|remove> ...\n'
             ;;
         --scan)
             shift
@@ -356,6 +418,10 @@ cli_run() {
         --verify)
             shift
             cli_verify "$@"
+            ;;
+        --cron)
+            shift
+            cli_cron "$@"
             ;;
         *)
             printf 'HATA: Geçersiz CLI parametresi: %s\n' "$1" >&2

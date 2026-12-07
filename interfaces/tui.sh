@@ -84,6 +84,20 @@ _tui_show_error_file() {
     _tui_msg "$title" "$err_text"
 }
 
+# Yeni kullanıcılar için önerilen işlem sırasını açıklar.
+_tui_action_guide() {
+    _tui_msg "$TUI_TITLE - Başlangıç Rehberi" "Önerilen başlangıç: Güvenlik taraması
+Seçtiğiniz dizini inceler ve rapor üretir; dosya izinlerini değiştirmez.
+
+İzin sorunu bulursanız önce düzeltme önizlemesini inceleyin. Değişiklik yalnızca ayrıca onay verdiğinizde uygulanır.
+
+Dosya değişikliklerini izlemek için:
+1. Bütünlük kaydı oluşturun (SHA-256).
+2. Daha sonra aynı dizini bu kayıtla karşılaştırın.
+
+Raporlar ve işlem kayıtları menüden tekrar açılabilir. Otomatik tarama seçtiğiniz sıklıkta salt-okunur tarama çalıştırır."
+}
+
 # En son oluşturulan temel çizgi dosyasını öneri olarak bulur.
 _tui_latest_baseline() {
     local latest=""
@@ -341,6 +355,80 @@ _tui_action_logs() {
     _remove_temp_file "$view_tmp"
 }
 
+# 8) Zamanlanmış Tarama (Cron) Yönetimi
+_tui_action_cron() {
+    local sub_choice
+    local target_dir
+    local schedule
+    local err_tmp
+    local view_tmp
+    local job
+
+    sub_choice="$(whiptail --title "$TUI_TITLE - Zamanlanmış Tarama (Cron)" \
+        --menu "Cron yönetim işlemini seçin:" 15 74 3 \
+        "list"   "Kayıtlı FileGuard cron görevlerini listele" \
+        "add"    "Yeni zamanlanmış tarama görevi ekle" \
+        "remove" "Tüm FileGuard cron görevlerini kaldır" \
+        3>&1 1>&2 2>&3)" || return 0
+
+    case "$sub_choice" in
+        list)
+            err_tmp="$(_create_temp_file)" || return 1
+            if ! cron_list_jobs 2>"$err_tmp"; then
+                _tui_show_error_file "$TUI_TITLE - Cron Hatası" "$err_tmp" "Cron görevleri okunamadı."
+                _remove_temp_file "$err_tmp"
+                return 0
+            fi
+            _remove_temp_file "$err_tmp"
+
+            if [[ "${#CRON_JOBS[@]}" -eq 0 ]]; then
+                _tui_msg "$TUI_TITLE - Cron Görevleri" "Kayıtlı Pardus FileGuard cron görevi bulunamadı."
+            else
+                view_tmp="$(_create_temp_file)" || return 1
+                {
+                    printf 'Kayıtlı Pardus FileGuard Cron Görevleri (%d)\n' "${#CRON_JOBS[@]}"
+                    printf '%s\n\n' "----------------------------------------"
+                    for job in "${CRON_JOBS[@]}"; do
+                        printf '  - %s\n' "$job"
+                    done
+                } > "$view_tmp"
+                _tui_textbox "$TUI_TITLE - Cron Görevleri" "$view_tmp"
+                _remove_temp_file "$view_tmp"
+            fi
+            ;;
+        add)
+            target_dir="$(_tui_input "$TUI_TITLE - Cron Hedef Dizin" "Otomatik taranacak dizin yolunu girin:" "$PWD")" || return 0
+            [[ -z "$target_dir" ]] && return 0
+
+            schedule="$(whiptail --title "$TUI_TITLE - Cron Zamanlama" \
+                --menu "Tarama sıklığını seçin:" 15 74 3 \
+                "hourly" "Saatlik (her saat başı: 0 * * * *)" \
+                "daily"  "Günlük (her gece 03:00: 0 3 * * *)" \
+                "weekly" "Haftalık (Pazar 03:00: 0 3 * * 0)" \
+                3>&1 1>&2 2>&3)" || return 0
+
+            err_tmp="$(_create_temp_file)" || return 1
+            if cron_add_job "$target_dir" "$schedule" >"$err_tmp" 2>&1; then
+                _tui_msg "$TUI_TITLE - Cron Eklendi" "Zamanlanmış tarama eklendi:\nDizin: $target_dir\nSıklık: $schedule"
+            else
+                _tui_show_error_file "$TUI_TITLE - Cron Hatası" "$err_tmp" "Cron görevi eklenemedi."
+            fi
+            _remove_temp_file "$err_tmp"
+            ;;
+        remove)
+            if _tui_yesno "$TUI_TITLE - Cron Kaldırma Onayı" "Tüm Pardus FileGuard cron görevleri kaldırılsın mı?\n(Diğer cron görevlerinize dokunulmaz.)"; then
+                err_tmp="$(_create_temp_file)" || return 1
+                if cron_remove_jobs 2>"$err_tmp"; then
+                    _tui_msg "$TUI_TITLE - Cron" "Pardus FileGuard cron görevleri kaldırıldı."
+                else
+                    _tui_show_error_file "$TUI_TITLE - Cron Hatası" "$err_tmp" "Cron görevleri kaldırılamadı."
+                fi
+                _remove_temp_file "$err_tmp"
+            fi
+            ;;
+    esac
+}
+
 # Ana TUI döngüsü
 tui_run() {
     local choice
@@ -349,14 +437,16 @@ tui_run() {
 
     while true; do
         choice="$(whiptail --title "$TUI_TITLE - Terminal Arayüzü" \
-            --menu "Yapmak istediğiniz işlemi seçin:" 19 74 8 \
-            "1" "Dizin İzin Taraması (--scan)" \
-            "2" "Herkese Yazılabilir Dosyaları Düzelt (--fix)" \
-            "3" "Güvenli İzin Şablonu Uygula (--template)" \
-            "4" "SHA-256 Temel Çizgi Oluştur (--baseline)" \
-            "5" "SHA-256 Bütünlük Doğrulama (--verify)" \
-            "6" "Son Raporları Görüntüle" \
-            "7" "Log Kayıtlarını Görüntüle" \
+            --menu "İlk kullanımda 'Güvenlik taraması' ile başlayın. Seçmek için numarayı yazıp Enter'a basın veya ok tuşlarını kullanın." 22 78 10 \
+            "1" "Güvenlik taraması (salt-okunur)" \
+            "2" "İzin sorunlarını düzelt (önizleme ve onay)" \
+            "3" "İzin şablonu uygula" \
+            "4" "Bütünlük kaydı oluştur (SHA-256)" \
+            "5" "Bütünlüğü kayıtla karşılaştır" \
+            "6" "Raporları görüntüle" \
+            "7" "İşlem kayıtlarını görüntüle" \
+            "8" "Otomatik taramayı zamanla" \
+            "9" "Başlangıç rehberi" \
             "0" "Çıkış" \
             3>&1 1>&2 2>&3)" || break
 
@@ -368,6 +458,8 @@ tui_run() {
             5) _tui_action_verify ;;
             6) _tui_action_reports ;;
             7) _tui_action_logs ;;
+            8) _tui_action_cron ;;
+            9) _tui_action_guide ;;
             0) break ;;
         esac
     done

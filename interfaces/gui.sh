@@ -77,6 +77,20 @@ _gui_show_error_file() {
     _gui_error "$title" "$err_text"
 }
 
+# Yeni kullanıcılar için hangi işlemin ne zaman kullanılacağını açıklar.
+_gui_action_guide() {
+    _gui_info "$GUI_TITLE - Başlangıç Rehberi" "Önerilen başlangıç: Güvenlik taraması
+Seçtiğiniz dizini inceler, rapor üretir ve dosya izinlerini değiştirmez.
+
+İzin sorunu bulursanız: Önce düzeltme önizlemesini inceleyin. Değişiklik yalnızca ayrıca onay verdiğinizde uygulanır.
+
+Dosya değişikliklerini izlemek için:
+1. Bütünlük kaydı oluşturun (SHA-256).
+2. Daha sonra aynı dizini bu kayıtla karşılaştırın.
+
+Raporlar ve işlem kayıtları menüden tekrar açılabilir. Zamanlanmış tarama, seçtiğiniz sıklıkta salt-okunur tarama çalıştırır."
+}
+
 # 1) Dizin İzin Taraması
 _gui_action_scan() {
     local target_dir
@@ -337,6 +351,90 @@ _gui_action_logs() {
     _remove_temp_file "$view_tmp"
 }
 
+# 8) Zamanlanmış Tarama (Cron) Yönetimi
+_gui_action_cron() {
+    local sub_choice
+    local target_dir
+    local schedule
+    local err_tmp
+    local view_tmp
+    local job
+
+    sub_choice="$(zenity --list \
+        --title="$GUI_TITLE - Zamanlanmış Tarama (Cron)" \
+        --text="Cron yönetim işlemini seçin:" \
+        --width=540 --height=260 \
+        --print-column=1 --hide-column=1 \
+        --column="Kod" --column="İşlem" \
+        "list"   "Kayıtlı FileGuard cron görevlerini listele" \
+        "add"    "Yeni zamanlanmış tarama görevi ekle" \
+        "remove" "Tüm FileGuard cron görevlerini kaldır" \
+        2>/dev/null)" || return 0
+
+    case "$sub_choice" in
+        list)
+            err_tmp="$(_create_temp_file)" || return 1
+            if ! cron_list_jobs 2>"$err_tmp"; then
+                _gui_show_error_file "$GUI_TITLE - Cron Hatası" "$err_tmp" "Cron görevleri okunamadı."
+                _remove_temp_file "$err_tmp"
+                return 0
+            fi
+            _remove_temp_file "$err_tmp"
+
+            if [[ "${#CRON_JOBS[@]}" -eq 0 ]]; then
+                _gui_info "$GUI_TITLE - Cron Görevleri" "Kayıtlı Pardus FileGuard cron görevi bulunamadı."
+            else
+                view_tmp="$(_create_temp_file)" || return 1
+                {
+                    printf 'Kayıtlı Pardus FileGuard Cron Görevleri (%d)\n' "${#CRON_JOBS[@]}"
+                    printf '%s\n\n' "----------------------------------------"
+                    for job in "${CRON_JOBS[@]}"; do
+                        printf '  - %s\n' "$job"
+                    done
+                } > "$view_tmp"
+                _gui_text_file "$GUI_TITLE - Cron Görevleri" "$view_tmp"
+                _remove_temp_file "$view_tmp"
+            fi
+            ;;
+        add)
+            target_dir="$(_gui_select_dir "$GUI_TITLE - Otomatik Taranacak Dizini Seçin")" || return 0
+            [[ -z "$target_dir" ]] && return 0
+
+            schedule="$(zenity --list --radiolist \
+                --title="$GUI_TITLE - Cron Zamanlama" \
+                --text="Tarama sıklığını seçin:" \
+                --width=520 --height=260 \
+                --column="Seç" --column="Sıklık" --column="Açıklama" \
+                TRUE  "daily"  "Günlük (her gece 03:00)" \
+                FALSE "hourly" "Saatlik (her saat başı)" \
+                FALSE "weekly" "Haftalık (Pazar 03:00)" \
+                2>/dev/null)" || return 0
+            [[ -z "$schedule" ]] && return 0
+
+            err_tmp="$(_create_temp_file)" || return 1
+            if cron_add_job "$target_dir" "$schedule" >"$err_tmp" 2>&1; then
+                _gui_info "$GUI_TITLE - Cron Eklendi" "Zamanlanmış tarama eklendi:
+Dizin: ${target_dir}
+Sıklık: ${schedule}"
+            else
+                _gui_show_error_file "$GUI_TITLE - Cron Hatası" "$err_tmp" "Cron görevi eklenemedi."
+            fi
+            _remove_temp_file "$err_tmp"
+            ;;
+        remove)
+            if _gui_question "$GUI_TITLE - Cron Kaldırma Onayı" "Tüm Pardus FileGuard cron görevleri kaldırılsın mı? (Diğer cron görevlerinize dokunulmaz.)"; then
+                err_tmp="$(_create_temp_file)" || return 1
+                if cron_remove_jobs 2>"$err_tmp"; then
+                    _gui_info "$GUI_TITLE - Cron" "Pardus FileGuard cron görevleri kaldırıldı."
+                else
+                    _gui_show_error_file "$GUI_TITLE - Cron Hatası" "$err_tmp" "Cron görevleri kaldırılamadı."
+                fi
+                _remove_temp_file "$err_tmp"
+            fi
+            ;;
+    esac
+}
+
 # Ana GUI döngüsü
 gui_run() {
     local choice
@@ -346,17 +444,19 @@ gui_run() {
     while true; do
         choice="$(zenity --list \
             --title="$GUI_TITLE - Grafik Arayüz" \
-            --text="Yapmak istediğiniz işlemi seçin:" \
-            --width=560 --height=370 \
+            --text="İlk kullanımda 'Güvenlik taraması' ile başlayın. Bu işlem dosyalarda değişiklik yapmaz. Fareyle bir satır seçip Tamam'a basın." \
+            --width=600 --height=440 \
             --print-column=1 --hide-column=1 \
-            --column="Kod" --column="İşlem" \
-            "scan"     "Dizin İzin Taraması (--scan)" \
-            "fix"      "Herkese Yazılabilir Dosyaları Düzelt (--fix)" \
-            "template" "Güvenli İzin Şablonu Uygula (--template)" \
-            "baseline" "SHA-256 Temel Çizgi Oluştur (--baseline)" \
-            "verify"   "SHA-256 Bütünlük Doğrulama (--verify)" \
-            "reports"  "Son Raporları Görüntüle" \
-            "logs"     "Log Kayıtlarını Görüntüle" \
+            --column="İşlem" --column="Ne yapar?" \
+            "scan"     "Güvenlik taraması" "İzin sorunlarını bulur; değişiklik yapmaz" \
+            "fix"      "İzin sorunlarını düzelt" "Önce önizleme, sonra onay" \
+            "template" "İzin şablonu uygula" "Dosya ve dizin izinlerini düzenler" \
+            "baseline" "Bütünlük kaydı oluştur" "Dosyaların SHA-256 özetini kaydeder" \
+            "verify"   "Bütünlüğü karşılaştır" "Kayıttan sonraki değişiklikleri bulur" \
+            "reports"  "Raporları görüntüle" "Önceki tarama ve işlem raporları" \
+            "logs"     "İşlem kayıtlarını görüntüle" "Son uygulama olayları" \
+            "cron"     "Otomatik taramayı zamanla" "Saatlik, günlük veya haftalık" \
+            "guide"    "Başlangıç rehberi" "Hangi işlemle başlamalı?" \
             2>/dev/null)" || break
 
         case "$choice" in
@@ -367,6 +467,8 @@ gui_run() {
             verify)   _gui_action_verify ;;
             reports)  _gui_action_reports ;;
             logs)     _gui_action_logs ;;
+            cron)     _gui_action_cron ;;
+            guide)    _gui_action_guide ;;
             *)        break ;;
         esac
     done

@@ -638,6 +638,99 @@ assert_eq "$(stat -c '%a' -- "$gui_fix_dir/acik.txt")" "664" "GUI onaylı düzel
 gui_rep_count="$(find "$gui_rep_dir" -maxdepth 1 -type f -name 'permission_action_*.txt' 2>/dev/null | wc -l)"
 assert_eq "$gui_rep_count" "2" "GUI düzeltme akışı önizleme ve uygulama için 2 rapor üretmeli"
 
+# 15. Cron desteği izole testleri (gerçek kullanıcı crontab'ına dokunmadan sahte crontab ile)
+fake_crontab_store="$TEST_ENV_DIR/fake_crontab.txt"
+printf '0 1 * * * /usr/local/bin/diger_yedek # DIGER-GOREV\n' > "$fake_crontab_store"
+
+cat > "$mock_bin/crontab" <<EOF
+#!/bin/bash
+if [[ "\${1:-}" == "-l" ]]; then
+    if [[ -f "$fake_crontab_store" ]]; then
+        cat "$fake_crontab_store"
+        exit 0
+    fi
+    exit 1
+elif [[ -n "\${1:-}" && -f "\$1" ]]; then
+    cp -- "\$1" "$fake_crontab_store"
+    exit 0
+fi
+exit 1
+EOF
+chmod 700 "$mock_bin/crontab"
+
+run_cron_main() {
+    PATH="$mock_bin:$PATH" LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$TEST_REPORT_DIR" BASELINE_DIR="$TEST_BASELINE_DIR" \
+        "$REPO_ROOT/main.sh" "$@"
+}
+
+cron_empty_out="$(run_cron_main --cron list 2>&1)"
+assert_eq "$?" "0" "Kayıtlı FileGuard görevi yokken --cron list 0 dönmeli"
+if printf '%s\n' "$cron_empty_out" | grep -q "bulunamadı"; then
+    pass "--cron list boş durumu doğru gösterdi"
+else
+    fail "--cron list boş durum mesajı beklenenden farklı"
+fi
+
+cron_add_out="$(run_cron_main --cron add "$SAMPLE_DIR" daily 2>&1)"
+assert_eq "$?" "0" "--cron add daily 0 dönmeli"
+if printf '%s\n' "$cron_add_out" | grep -q "Cron görevi hazırlandı" \
+    && grep -q "0 3 \* \* \*" "$fake_crontab_store" \
+    && grep -q "# PARDUS-FILEGUARD" "$fake_crontab_store"; then
+    pass "--cron add daily doğru zamanlama ve etiketle eklendi"
+else
+    fail "--cron add daily crontab kaydı doğrulanamadı"
+fi
+
+# Aynı görevi tekrar eklemek kopya oluşturmamalı
+cron_dup_out="$(run_cron_main --cron add "$SAMPLE_DIR" daily 2>&1)"
+assert_eq "$?" "0" "Aynı cron görevi tekrar eklendiğinde 0 dönmeli"
+dup_count="$(grep -c "# PARDUS-FILEGUARD" "$fake_crontab_store")"
+assert_eq "$dup_count" "1" "Aynı cron görevi çiftlenmemeli"
+if printf '%s\n' "$cron_dup_out" | grep -q "zaten kayıtlı"; then
+    pass "Tekrar eden cron görevi için bilgi mesajı üretildi"
+else
+    fail "Tekrar eden cron bilgi mesajı görünmedi"
+fi
+
+# Özel 5 alanlı cron ifadesi
+run_cron_main --cron add "$SAMPLE_DIR" "*/15 * * * *" >/dev/null 2>&1
+assert_eq "$?" "0" "Geçerli 5 alanlı özel cron ifadesi kabul edilmeli"
+cron_list_out="$(run_cron_main --cron list 2>&1)"
+if printf '%s\n' "$cron_list_out" | grep -q "Kayıtlı görev sayısı: 2"; then
+    pass "--cron list 2 kayıtlı görevi doğru listeledi"
+else
+    fail "--cron list beklenen 2 görevi göstermedi"
+fi
+
+# Hatalı / enjeksiyon içeren cron ifadesi reddedilmeli
+cron_bad_out="$(run_cron_main --cron add "$SAMPLE_DIR" "0 3 * * *; id" 2>&1)"
+assert_eq "$?" "1" "Geçersiz cron ifadesinde 1 dönmeli"
+if printf '%s\n' "$cron_bad_out" | grep -q "Geçersiz cron zamanlaması"; then
+    pass "Geçersiz cron ifadesi güvenlik kontrolüyle reddedildi"
+else
+    fail "Geçersiz cron ifadesi hata mesajı beklenenden farklı"
+fi
+
+# --cron remove yalnızca FileGuard satırlarını kaldırmalı, diğer kullanıcı görevini korumalı
+cron_rem_out="$(run_cron_main --cron remove 2>&1)"
+assert_eq "$?" "0" "--cron remove 0 dönmeli"
+if printf '%s\n' "$cron_rem_out" | grep -q "kaldırıldı (2 adet)" \
+    && ! grep -q "# PARDUS-FILEGUARD" "$fake_crontab_store" \
+    && grep -q "# DIGER-GOREV" "$fake_crontab_store"; then
+    pass "--cron remove yalnızca FileGuard görevlerini kaldırdı, diğer görev korundu"
+else
+    fail "--cron remove beklenen sonucu vermedi"
+fi
+
+# Geçersiz --cron alt komutu
+cron_sub_out="$(run_cron_main --cron gecersiz 2>&1)"
+assert_eq "$?" "1" "Geçersiz --cron alt komutunda 1 dönmeli"
+if printf '%s\n' "$cron_sub_out" | grep -q "Geçersiz veya eksik --cron alt komutu"; then
+    pass "Geçersiz --cron alt komutu doğrulandı"
+else
+    fail "Geçersiz --cron alt komutu mesajı beklenenden farklı"
+fi
+
 printf '\n=== TEST ÖZETİ: %d başarılı, %d başarısız (toplam %d) ===\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$((PASS_COUNT + FAIL_COUNT))"
 [[ "$FAIL_COUNT" -eq 0 ]]
