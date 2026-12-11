@@ -12,15 +12,19 @@ Bursa Teknik Üniversitesi **BLM0365 — Linux Araçları ve Kabuk Programlama**
   - Herkese yazılabilir normal dosyaların tespiti (`-perm -0002`)
   - Geçerli kullanıcıya veya gruba sahip olmayan dosyaların tespiti (`-nouser -o -nogroup`)
   - Çalıştırılabilir betiklerin tespiti (yalnızca `.sh` uzantısına güvenmeden yürütme biti, shebang `^#![[:space:]]*/` ve ikili olmayan metin kontrolü ile)
+  - SUID / SGID bitli dosyaların tespiti (`-perm /6000`)
   - Tek geçişli `find -H` taraması, boşluk/özel karakter ve sembolik bağlantı güvenliği
-- **Kontrollü İzin Düzeltme ve Güvenli Şablonlar (`--fix`, `--template`)**
+- **Kontrollü İzin Düzeltme, Sahiplik Yönetimi ve Güvenli Şablonlar (`--fix`, `--template`, `--chown`)**
   - Herkese yazılabilir dosyalardan yalnızca diğerlerinin yazma bitini (`o-w`) kaldırma
   - Üç hazır güvenli izin şablonu:
     - `strict` → Dizin: `700`, Normal dosya: `600`, Betik: `700`
     - `standard` → Dizin: `755`, Normal dosya: `644`, Betik: `755`
     - `shared` → Dizin: `750`, Normal dosya: `640`, Betik: `750`
+  - Kontrollü sahiplik değiştirme (`--chown <dizin> <kullanıcı[:grup]|:grup>`, kullanıcı/grup varlık doğrulamalı)
   - **Varsayılan olarak önizleme (`--dry-run`)** kipinde çalışır; gerçek değişiklik için `--apply` (veya TUI/GUI onayı) gerekir
   - Kritik sistem dizinlerinde (`/`, `/etc`, `/usr`, `/bin`, `/var` vb.) otomatik güvenlik engeli
+- **Ortam Doğrulama (`--check`, `--version`)**
+  - Zorunlu çekirdek araçları (`bash`, `find`, `stat`, `grep`, `sha256sum`, `mktemp`, `chown`, `chmod`) ve isteğe bağlı arayüz araçlarını (`whiptail`, `zenity`, `crontab`, `shellcheck`) tek komutla denetleme
 - **SHA-256 Dosya Bütünlük Denetimi (`--baseline`, `--verify`)**
   - Hedef dizindeki dosyalar için zaman damgalı SHA-256 temel çizgisi (`.sha256`) oluşturma
   - Değiştirilen, silinen ve yeni eklenen dosyaları Bash ilişkisel dizileriyle hızlı biçimde tespit etme
@@ -86,9 +90,11 @@ chmod +x main.sh tests/run_tests.sh
 
 ## Kullanım
 
-### Yardım Menüsü
+### Yardım, Sürüm ve Ortam Kontrolü
 ```bash
 ./main.sh --help
+./main.sh --version
+./main.sh --check
 ```
 
 ### 1. Dosya İzin Taraması (Salt-Okunur)
@@ -105,13 +111,17 @@ chmod +x main.sh tests/run_tests.sh
 ./main.sh --fix /hedef/dizin --apply
 ```
 
-### 3. Güvenli İzin Şablonu Uygulama
+### 3. Güvenli İzin Şablonu ve Sahiplik Yönetimi
 ```bash
-# Önizleme (strict | standard | shared)
+# Şablon önizleme (strict | standard | shared)
 ./main.sh --template /hedef/dizin strict
 
-# Şablonu uygula
+# Şablon uygula
 ./main.sh --template /hedef/dizin strict --apply
+
+# Sahiplik değişikliği önizleme ve uygulama
+./main.sh --chown /hedef/dizin kullanici:grup
+./main.sh --chown /hedef/dizin kullanici:grup --apply
 ```
 
 ### 4. SHA-256 Dosya Bütünlük Denetimi
@@ -183,6 +193,24 @@ shellcheck -x main.sh core/*.sh interfaces/*.sh tests/run_tests.sh
 # Otomatik test paketi (normal kullanıcı ile çalıştırın)
 ./tests/run_tests.sh
 ```
+
+---
+
+## BLM0365 Teknik Gereksinimler Eşleştirmesi
+
+| Ders Gereksinimi | Projedeki Karşılığı |
+|---|---|
+| Modüler fonksiyonlar (3+) | `core/permissions.sh`, `core/integrity.sh`, `core/reporter.sh`, `core/logger.sh`, `core/cron.sh` |
+| `if` ve `case` yapıları | `main.sh`, `interfaces/cli.sh`, `interfaces/tui.sh`, `interfaces/gui.sh`, `core/permissions.sh` |
+| Döngüler (`while`, `for`) | `run_permission_scan`, `verify_integrity`, `apply_permission_template`, `tui_run`, `gui_run` |
+| Bash dizileri ve ilişkisel diziler | `WORLD_WRITABLE_FILES`, `UNOWNED_FILES`, `EXECUTABLE_SCRIPTS`, `SUID_SGID_FILES`, `declare -A expected_hashes` |
+| 3+ komutlu pipe zinciri | `is_executable_script` (`head \| tr \| head \| grep`), `_tui_latest_baseline` (`find \| sort \| head \| cut`) |
+| Düzenli ifadeler (regex) | Shebang (`^#![[:space:]]*/`), SHA-256 doğrulama (`^[0-9a-fA-F]{64}`), cron doğrulama (`^[0-9*,/-]+$`), config/sahip doğrulama |
+| Yapılandırma dosyası | `config/settings.conf` ve `main.sh` içindeki güvenli `load_config` |
+| Hata kontrolü ve güvenli çıkış kodları | `validate_target_dir`, `_validate_safe_modify_dir`, `_process_find_errors`, `0/1/2/3` çıkış kodları |
+| Loglama ve raporlama | `core/logger.sh` (`600`/`700`), `core/reporter.sh` (atomik benzersiz zaman damgalı raporlar) |
+| Cron desteği | `core/cron.sh` (`cron_list_jobs`, `cron_add_job`, `cron_remove_jobs`) |
+| 3 arayüzün aynı çekirdeği kullanması | `interfaces/cli.sh`, `interfaces/tui.sh` (`whiptail`), `interfaces/gui.sh` (`zenity`) |
 
 ---
 

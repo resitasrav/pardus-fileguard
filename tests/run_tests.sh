@@ -731,6 +731,87 @@ else
     fail "Geçersiz --cron alt komutu mesajı beklenenden farklı"
 fi
 
+# 16. SUID/SGID tespiti, --chown, --check ve --version testleri
+suid_dir="$TEST_ENV_DIR/suid_case"
+mkdir -p "$suid_dir"
+printf 'normal\n' > "$suid_dir/normal.txt"
+printf 'sgid dosya\n' > "$suid_dir/sgid_dosya"
+chmod 2755 "$suid_dir/sgid_dosya"
+
+suid_out="$(run_main --scan "$suid_dir" 2>&1)"
+assert_eq "$?" "0" "SUID/SGID içeren dizin taraması 0 dönmeli"
+if printf '%s\n' "$suid_out" | grep -q "SUID/SGID bitli dosyalar: 1" \
+    && printf '%s\n' "$suid_out" | grep -q "sgid_dosya"; then
+    pass "SGID bitli dosya tek geçişli taramada doğru tespit edildi"
+else
+    fail "SUID/SGID dosyası tespit edilemedi"
+fi
+
+# --chown dry-run ve doğrulama testleri
+chown_dir="$TEST_ENV_DIR/chown_case"
+mkdir -p "$chown_dir"
+printf 'veri\n' > "$chown_dir/dosya.txt"
+cur_user="$(id -un)"
+cur_group="$(id -gn)"
+
+chown_same_out="$(run_main --chown "$chown_dir" "${cur_user}:${cur_group}" 2>&1)"
+assert_eq "$?" "0" "Mevcut sahip ile --chown dry-run 0 dönmeli"
+if printf '%s\n' "$chown_same_out" | grep -q "Değiştirilecek öğeler: 0"; then
+    pass "--chown zaten aynı sahiplikte olan öğeleri atladı"
+else
+    fail "--chown aynı sahiplikte beklenmeyen değişiklik gösterdi"
+fi
+
+chown_root_dry="$(run_main --chown "$chown_dir" "root" 2>&1)"
+assert_eq "$?" "0" "Geçerli kullanıcıya (root) --chown dry-run 0 dönmeli"
+if printf '%s\n' "$chown_root_dry" | grep -q "Değiştirilecek öğeler: 2" \
+    && printf '%s\n' "$chown_root_dry" | grep -q "Önizleme tamamlandı"; then
+    pass "--chown dry-run değiştirilecek öğeleri değişiklik yapmadan listeledi"
+else
+    fail "--chown dry-run önizleme çıktısı beklenenden farklı"
+fi
+
+chown_bad_user="$(run_main --chown "$chown_dir" "olmayan_kullanici_xyz_99" 2>&1)"
+assert_eq "$?" "1" "Olmayan kullanıcı ile --chown 1 dönmeli"
+if printf '%s\n' "$chown_bad_user" | grep -q "kullanıcı bulunamadı"; then
+    pass "--chown olmayan kullanıcıyı doğru reddetti"
+else
+    fail "--chown olmayan kullanıcı mesajı beklenenden farklı"
+fi
+
+chown_sys_out="$(run_main --chown /etc "$cur_user" 2>&1)"
+assert_eq "$?" "1" "Kritik sistem dizininde (--chown /etc) 1 dönmeli"
+if printf '%s\n' "$chown_sys_out" | grep -q "kritik sistem dizininde izin değişikliği engellendi"; then
+    pass "--chown kritik sistem dizini koruması doğrulandı"
+else
+    fail "--chown sistem dizini koruması çalışmadı"
+fi
+
+# --version ve --check testleri
+ver_out="$(run_main --version 2>&1)"
+assert_eq "$?" "0" "--version 0 dönmeli"
+if printf '%s\n' "$ver_out" | grep -q "Pardus FileGuard 1.0.0"; then
+    pass "--version sürüm bilgisini doğru gösterdi"
+else
+    fail "--version çıktısı beklenenden farklı"
+fi
+
+ver_extra_out="$(run_main --version fazladan 2>&1)"
+assert_eq "$?" "1" "--version ek argüman aldığında 1 dönmeli"
+if printf '%s\n' "$ver_extra_out" | grep -q "ek argüman kabul etmez"; then
+    pass "--version ek argüman reddi doğrulandı"
+else
+    fail "--version ek argüman mesajı beklenenden farklı"
+fi
+
+chk_out="$(run_main --check 2>&1)"
+assert_eq "$?" "0" "--check 0 dönmeli"
+if printf '%s\n' "$chk_out" | grep -q "Tüm zorunlu araçlar hazır"; then
+    pass "--check tüm zorunlu çekirdek araçlarını doğruladı"
+else
+    fail "--check çıktısı beklenenden farklı"
+fi
+
 printf '\n=== TEST ÖZETİ: %d başarılı, %d başarısız (toplam %d) ===\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$((PASS_COUNT + FAIL_COUNT))"
 [[ "$FAIL_COUNT" -eq 0 ]]
