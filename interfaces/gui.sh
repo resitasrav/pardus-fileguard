@@ -435,6 +435,62 @@ Sıklık: ${schedule}"
     esac
 }
 
+# Sahiplik Yönetimi (önce önizleme, onaylı uygulama)
+_gui_action_chown() {
+    local target_dir
+    local owner_spec
+    local err_tmp
+    local chown_rc=0
+
+    target_dir="$(_gui_select_dir "$GUI_TITLE - Sahipliği Düzenlenecek Dizini Seçin")" || return 0
+    [[ -z "$target_dir" ]] && return 0
+
+    owner_spec="$(zenity --entry \
+        --title="$GUI_TITLE - Hedef Sahip" \
+        --text="Yeni sahiplik bilgisini girin (ör. kullanici, kullanici:grup veya :grup):" \
+        --entry-text="$(id -un):$(id -gn)" \
+        --width=460 2>/dev/null)" || return 0
+    [[ -z "$owner_spec" ]] && return 0
+
+    err_tmp="$(_create_temp_file)" || return 1
+
+    change_ownership "$target_dir" "$owner_spec" "dry-run" 2>"$err_tmp" || chown_rc=$?
+    if [[ "$chown_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        _gui_show_error_file "$GUI_TITLE - Hata" "$err_tmp" "Sahiplik önizlemesi başarısız oldu."
+        _remove_temp_file "$err_tmp"
+        return 0
+    fi
+
+    generate_permission_action_report "$target_dir" "Sahiplik değişikliği: $owner_spec" "dry-run" 2>>"$err_tmp" || true
+    if [[ -n "${LAST_REPORT_FILE:-}" && -f "$LAST_REPORT_FILE" ]]; then
+        _gui_text_file "$GUI_TITLE - Sahiplik Önizlemesi" "$LAST_REPORT_FILE"
+    fi
+
+    if [[ "${#PERM_CHANGED_ITEMS[@]}" -eq 0 ]]; then
+        _gui_info "$GUI_TITLE - Bilgi" "Tüm dosya ve dizinler zaten '$owner_spec' sahipliğinde."
+        _remove_temp_file "$err_tmp"
+        return 0
+    fi
+
+    if _gui_question "$GUI_TITLE - Onay" "Toplam ${#PERM_CHANGED_ITEMS[@]} öğenin sahipliği '$owner_spec' olarak değiştirilsin mi?"; then
+        chown_rc=0
+        : > "$err_tmp"
+        change_ownership "$target_dir" "$owner_spec" "apply" 2>"$err_tmp" || chown_rc=$?
+        if [[ "$chown_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+            _gui_show_error_file "$GUI_TITLE - Hata" "$err_tmp" "Sahiplik değişikliği başarısız oldu."
+        else
+            generate_permission_action_report "$target_dir" "Sahiplik değişikliği: $owner_spec" "apply" 2>>"$err_tmp" || true
+            if [[ -n "${LAST_REPORT_FILE:-}" && -f "$LAST_REPORT_FILE" ]]; then
+                _gui_text_file "$GUI_TITLE - Sahiplik Raporu" "$LAST_REPORT_FILE"
+            fi
+        fi
+    else
+        _gui_info "$GUI_TITLE - İptal" "İşlem iptal edildi. Dosya sahipliklerinde değişiklik yapılmadı."
+    fi
+
+    _remove_temp_file "$err_tmp"
+}
+
 # Ana GUI döngüsü
 gui_run() {
     local choice
@@ -445,12 +501,13 @@ gui_run() {
         choice="$(zenity --list \
             --title="$GUI_TITLE - Grafik Arayüz" \
             --text="İlk kullanımda 'Güvenlik taraması' ile başlayın. Bu işlem dosyalarda değişiklik yapmaz. Fareyle bir satır seçip Tamam'a basın." \
-            --width=600 --height=440 \
+            --width=620 --height=470 \
             --print-column=1 --hide-column=1 \
-            --column="İşlem" --column="Ne yapar?" \
+            --column="Kod" --column="İşlem" --column="Ne yapar?" \
             "scan"     "Güvenlik taraması" "İzin sorunlarını bulur; değişiklik yapmaz" \
             "fix"      "İzin sorunlarını düzelt" "Önce önizleme, sonra onay" \
             "template" "İzin şablonu uygula" "Dosya ve dizin izinlerini düzenler" \
+            "chown"    "Sahiplik değiştir" "Önce önizleme, sonra onay" \
             "baseline" "Bütünlük kaydı oluştur" "Dosyaların SHA-256 özetini kaydeder" \
             "verify"   "Bütünlüğü karşılaştır" "Kayıttan sonraki değişiklikleri bulur" \
             "reports"  "Raporları görüntüle" "Önceki tarama ve işlem raporları" \
@@ -463,6 +520,7 @@ gui_run() {
             scan)     _gui_action_scan ;;
             fix)      _gui_action_fix ;;
             template) _gui_action_template ;;
+            chown)    _gui_action_chown ;;
             baseline) _gui_action_baseline ;;
             verify)   _gui_action_verify ;;
             reports)  _gui_action_reports ;;

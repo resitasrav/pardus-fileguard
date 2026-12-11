@@ -12,6 +12,7 @@ SCAN_EXIT_PARTIAL=2
 WORLD_WRITABLE_FILES=()
 UNOWNED_FILES=()
 EXECUTABLE_SCRIPTS=()
+SUID_SGID_FILES=()
 SCAN_ACCESS_ERRORS=()
 SCAN_STATUS="idle"
 
@@ -312,6 +313,12 @@ scan_executable_scripts() {
     return "$scan_rc"
 }
 
+# SUID veya SGID bitine sahip normal dosyaları tespit eder.
+scan_suid_sgid() {
+    local target_dir="${1:-}"
+    _run_single_filter_find "$target_dir" SUID_SGID_FILES -type f -perm /6000
+}
+
 # Tüm izin kontrollerini tek bir find geçişinde çalıştırır.
 # Dönüş kodları: 0 = tam tarama, 2 = kısmi tarama (erişim engeli), 1 = başarısız.
 run_permission_scan() {
@@ -328,6 +335,7 @@ run_permission_scan() {
     WORLD_WRITABLE_FILES=()
     UNOWNED_FILES=()
     EXECUTABLE_SCRIPTS=()
+    SUID_SGID_FILES=()
     SCAN_ACCESS_ERRORS=()
     SCAN_STATUS="error"
 
@@ -342,11 +350,12 @@ run_permission_scan() {
         return "$SCAN_EXIT_ERROR"
     }
 
-    # Tek geçişte herkese yazılabilir (W), sahipsiz (U) ve yürütülebilir (X) dosyaları topla
+    # Tek geçişte herkese yazılabilir (W), sahipsiz (U), yürütülebilir (X) ve SUID/SGID (S) dosyaları topla
     find -H "$search_dir" -type f \
         \( -perm -0002 -printf 'W\t%p\0' , \
            \( -nouser -o -nogroup \) -printf 'U\t%p\0' , \
-           -perm /111 -printf 'X\t%p\0' \) \
+           -perm /111 -printf 'X\t%p\0' , \
+           -perm /6000 -printf 'S\t%p\0' \) \
         >"$out_file" 2>"$err_file" || find_rc=$?
 
     while IFS= read -r -d '' record; do
@@ -364,6 +373,9 @@ run_permission_scan() {
                     EXECUTABLE_SCRIPTS+=("$file_path")
                 fi
                 ;;
+            S)
+                SUID_SGID_FILES+=("$file_path")
+                ;;
         esac
     done < "$out_file"
 
@@ -380,12 +392,12 @@ run_permission_scan() {
 
     if [[ "$status_rc" -eq "$SCAN_EXIT_PARTIAL" || "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 ]]; then
         SCAN_STATUS="partial"
-        _perm_log "WARN" "Tarama kısmi tamamlandı: $target_dir (durum=$SCAN_STATUS, yazılabilir=${#WORLD_WRITABLE_FILES[@]}, sahipsiz=${#UNOWNED_FILES[@]}, betik=${#EXECUTABLE_SCRIPTS[@]}, hata=${#SCAN_ACCESS_ERRORS[@]})"
+        _perm_log "WARN" "Tarama kısmi tamamlandı: $target_dir (durum=$SCAN_STATUS, yazılabilir=${#WORLD_WRITABLE_FILES[@]}, sahipsiz=${#UNOWNED_FILES[@]}, betik=${#EXECUTABLE_SCRIPTS[@]}, suid_sgid=${#SUID_SGID_FILES[@]}, hata=${#SCAN_ACCESS_ERRORS[@]})"
         return "$SCAN_EXIT_PARTIAL"
     fi
 
     SCAN_STATUS="ok"
-    _perm_log "INFO" "Tarama tamamlandı: $target_dir (durum=$SCAN_STATUS, yazılabilir=${#WORLD_WRITABLE_FILES[@]}, sahipsiz=${#UNOWNED_FILES[@]}, betik=${#EXECUTABLE_SCRIPTS[@]}, hata=0)"
+    _perm_log "INFO" "Tarama tamamlandı: $target_dir (durum=$SCAN_STATUS, yazılabilir=${#WORLD_WRITABLE_FILES[@]}, sahipsiz=${#UNOWNED_FILES[@]}, betik=${#EXECUTABLE_SCRIPTS[@]}, suid_sgid=${#SUID_SGID_FILES[@]}, hata=0)"
     return "$SCAN_EXIT_OK"
 }
 
@@ -624,5 +636,132 @@ apply_permission_template() {
 
     PERM_ACTION_STATUS="ok"
     _perm_log "INFO" "İzin şablonu tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, şablon=$template_name, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]}, atlanan=$PERM_SKIPPED_COUNT)"
+    return "$SCAN_EXIT_OK"
+}
+
+# Hedef dizindeki dosya ve dizinlerin sahipliğini kontrollü şekilde değiştirir.
+# Kullanım: change_ownership <hedef_dizin> <kullanıcı[:grup]|:grup> [dry-run|apply]
+# Dönüş kodları: 0 = tam, 2 = kısmi, 1 = hata.
+change_ownership() {
+    local target_dir="${1:-}"
+    local owner_spec="${2:-}"
+    local mode="${3:-dry-run}"
+    local req_user=""
+    local req_group=""
+    local search_dir
+    local out_file
+    local err_file
+    local find_rc=0
+    local err_rc=0
+    local item_path
+    local cur_user
+    local cur_group
+    local new_user
+    local new_group
+
+    PERM_CHANGED_ITEMS=()
+    PERM_FAILED_ITEMS=()
+    PERM_SKIPPED_COUNT=0
+    SCAN_ACCESS_ERRORS=()
+    PERM_ACTION_STATUS="error"
+
+    if [[ "$mode" != "dry-run" && "$mode" != "apply" ]]; then
+        printf 'HATA: Geçersiz çalışma kipi: %s (dry-run veya apply olmalı)\n' "$mode" >&2
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    if [[ -z "$owner_spec" || ! "$owner_spec" =~ ^([a-zA-Z0-9._-]+)?(:[a-zA-Z0-9._-]+)?$ || "$owner_spec" == ":" ]]; then
+        printf 'HATA: Geçersiz sahiplik biçimi: %s (örnek: kullanici, kullanici:grup veya :grup)\n' "$owner_spec" >&2
+        _perm_log "ERROR" "Geçersiz sahiplik biçimi: $owner_spec"
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    if [[ "$owner_spec" == *:* ]]; then
+        req_user="${owner_spec%%:*}"
+        req_group="${owner_spec#*:}"
+    else
+        req_user="$owner_spec"
+    fi
+
+    if [[ -n "$req_user" ]] && ! id -u "$req_user" >/dev/null 2>&1; then
+        printf 'HATA: Sistemde böyle bir kullanıcı bulunamadı: %s\n' "$req_user" >&2
+        _perm_log "ERROR" "Kullanıcı bulunamadı: $req_user"
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    if [[ -n "$req_group" ]] && ! getent group "$req_group" >/dev/null 2>&1; then
+        printf 'HATA: Sistemde böyle bir grup bulunamadı: %s\n' "$req_group" >&2
+        _perm_log "ERROR" "Grup bulunamadı: $req_group"
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    _validate_safe_modify_dir "$target_dir" || return "$SCAN_EXIT_ERROR"
+
+    _perm_log "INFO" "Sahiplik güncelleme başlatıldı: $target_dir (hedef=$owner_spec, kip=$mode)"
+
+    search_dir="$(_safe_find_path "$target_dir")"
+    out_file="$(_create_temp_file)" || return "$SCAN_EXIT_ERROR"
+    err_file="$(_create_temp_file)" || {
+        _remove_temp_file "$out_file"
+        return "$SCAN_EXIT_ERROR"
+    }
+
+    find -H "$search_dir" -depth \( -type d -o -type f \) -print0 >"$out_file" 2>"$err_file" || find_rc=$?
+    _process_find_errors "$err_file" "$find_rc" || err_rc=$?
+
+    if [[ "$err_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        _remove_temp_file "$out_file"
+        _remove_temp_file "$err_file"
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    while IFS= read -r -d '' item_path; do
+        if [[ "$item_path" != "$search_dir" && -L "$item_path" ]]; then
+            PERM_SKIPPED_COUNT=$((PERM_SKIPPED_COUNT + 1))
+            continue
+        fi
+
+        cur_user="$(stat -L -c '%U' -- "$item_path" 2>/dev/null)" || {
+            PERM_FAILED_ITEMS+=("Sahiplik bilgisi okunamadı: $item_path")
+            continue
+        }
+        cur_group="$(stat -L -c '%G' -- "$item_path" 2>/dev/null)" || {
+            PERM_FAILED_ITEMS+=("Grup bilgisi okunamadı: $item_path")
+            continue
+        }
+
+        new_user="${req_user:-$cur_user}"
+        new_group="${req_group:-$cur_group}"
+
+        if [[ "$cur_user" == "$new_user" && "$cur_group" == "$new_group" ]]; then
+            PERM_SKIPPED_COUNT=$((PERM_SKIPPED_COUNT + 1))
+            continue
+        fi
+
+        if [[ "$mode" == "apply" ]]; then
+            if chown -- "$owner_spec" "$item_path" 2>/dev/null; then
+                PERM_CHANGED_ITEMS+=("[$cur_user:$cur_group -> $new_user:$new_group] $item_path")
+                _perm_log "INFO" "Sahiplik değiştirildi ($cur_user:$cur_group -> $new_user:$new_group): $item_path"
+            else
+                PERM_FAILED_ITEMS+=("Sahiplik değiştirilemedi (yetki gerekebilir): $item_path")
+                printf 'UYARI: Sahiplik değiştirilemedi: %s\n' "$item_path" >&2
+                _perm_log "WARN" "Sahiplik değiştirilemedi ($owner_spec): $item_path"
+            fi
+        else
+            PERM_CHANGED_ITEMS+=("[$cur_user:$cur_group -> $new_user:$new_group] $item_path")
+        fi
+    done < "$out_file"
+
+    _remove_temp_file "$out_file"
+    _remove_temp_file "$err_file"
+
+    if [[ "$err_rc" -eq "$SCAN_EXIT_PARTIAL" || "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 || "${#PERM_FAILED_ITEMS[@]}" -gt 0 ]]; then
+        PERM_ACTION_STATUS="partial"
+        _perm_log "WARN" "Sahiplik güncelleme kısmi tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, hedef=$owner_spec, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]}, başarısız=${#PERM_FAILED_ITEMS[@]})"
+        return "$SCAN_EXIT_PARTIAL"
+    fi
+
+    PERM_ACTION_STATUS="ok"
+    _perm_log "INFO" "Sahiplik güncelleme tamamlandı: $target_dir (durum=$PERM_ACTION_STATUS, hedef=$owner_spec, kip=$mode, öğe=${#PERM_CHANGED_ITEMS[@]}, atlanan=$PERM_SKIPPED_COUNT)"
     return "$SCAN_EXIT_OK"
 }

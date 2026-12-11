@@ -28,6 +28,7 @@ print_scan_summary() {
     _print_file_group "Herkese yazılabilir dosyalar" "${WORLD_WRITABLE_FILES[@]}"
     _print_file_group "Sahibi olmayan dosyalar" "${UNOWNED_FILES[@]}"
     _print_file_group "Çalıştırılabilir betikler" "${EXECUTABLE_SCRIPTS[@]}"
+    _print_file_group "SUID/SGID bitli dosyalar" "${SUID_SGID_FILES[@]}"
 
     if [[ "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 ]]; then
         printf '\nErişim hatası sayısı: %d\n' "${#SCAN_ACCESS_ERRORS[@]}"
@@ -325,6 +326,101 @@ cli_template() {
     return "$action_rc"
 }
 
+# --chown komutu için kontrollü sahiplik önizleme veya değiştirme yapar.
+cli_chown() {
+    local target_dir="${1:-}"
+    local owner_spec="${2:-}"
+    local mode_flag="${3:-}"
+    local mode="dry-run"
+    local action_rc=0
+
+    if [[ "$#" -lt 2 || -z "$target_dir" || -z "$owner_spec" ]]; then
+        printf 'HATA: --chown parametresi için hedef dizin ve sahiplik bilgisi belirtilmelidir.\n' >&2
+        printf 'Kullanım: ./main.sh --chown <hedef_dizin> <kullanıcı[:grup]|:grup> [--dry-run|--apply]\n' >&2
+        if declare -F log_error >/dev/null 2>&1; then
+            log_error "--chown için eksik parametre verildi."
+        fi
+        return 1
+    fi
+
+    if [[ "$#" -gt 3 ]]; then
+        printf 'HATA: --chown için beklenmeyen ek parametre: %s\n' "$4" >&2
+        printf 'Kullanım: ./main.sh --chown <hedef_dizin> <kullanıcı[:grup]|:grup> [--dry-run|--apply]\n' >&2
+        return 1
+    fi
+
+    case "$mode_flag" in
+        ""|--dry-run)
+            mode="dry-run"
+            ;;
+        --apply)
+            mode="apply"
+            ;;
+        *)
+            printf 'HATA: Geçersiz kip parametresi: %s (--dry-run veya --apply kullanın)\n' "$mode_flag" >&2
+            return 1
+            ;;
+    esac
+
+    change_ownership "$target_dir" "$owner_spec" "$mode" || action_rc=$?
+    if [[ "$action_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        return "$SCAN_EXIT_ERROR"
+    fi
+
+    generate_permission_action_report "$target_dir" "Sahiplik değişikliği: $owner_spec" "$mode" || return "$SCAN_EXIT_ERROR"
+    print_permission_action_summary "$target_dir" "Sahiplik değişikliği: $owner_spec" "$mode" "$action_rc"
+    return "$action_rc"
+}
+
+# --check komutu ile sistem araçlarını ve ortam uyumluluğunu doğrular.
+cli_check_env() {
+    local core_tools=("bash" "find" "stat" "grep" "sha256sum" "mktemp" "chown" "chmod")
+    local opt_tools=("whiptail" "zenity" "crontab" "shellcheck")
+    local tool
+    local tool_path
+    local missing_core=0
+    local os_name="Bilinmiyor"
+
+    if [[ -r /etc/os-release ]]; then
+        os_name="$(grep -E '^PRETTY_NAME=' /etc/os-release | head -n 1 | cut -d= -f2- | tr -d '"')"
+    fi
+
+    printf 'PARDUS FILEGUARD %s - ORTAM KONTROLÜ\n' "${FILEGUARD_VERSION:-1.0.0}"
+    printf '========================================\n\n'
+    printf 'İşletim sistemi : %s\n' "$os_name"
+    printf 'Bash sürümü     : %s\n' "${BASH_VERSION:-bilinmiyor}"
+    printf 'Yapılandırma    : %s\n' "${CONFIG_FILE:-yok}"
+    printf 'Log dizini      : %s\n' "${LOG_DIR:-yok}"
+    printf 'Rapor dizini    : %s\n\n' "${REPORT_DIR:-yok}"
+
+    printf 'Zorunlu çekirdek araçları:\n'
+    for tool in "${core_tools[@]}"; do
+        if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+            printf '  [OK]    %-12s (%s)\n' "$tool" "$tool_path"
+        else
+            printf '  [EKSİK] %-12s\n' "$tool"
+            missing_core=$((missing_core + 1))
+        fi
+    done
+
+    printf '\nİsteğe bağlı arayüz ve analiz araçları:\n'
+    for tool in "${opt_tools[@]}"; do
+        if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+            printf '  [OK]    %-12s (%s)\n' "$tool" "$tool_path"
+        else
+            printf '  [YOK]   %-12s (apt install ile kurulabilir)\n' "$tool"
+        fi
+    done
+
+    if [[ "$missing_core" -gt 0 ]]; then
+        printf '\nHATA: %d zorunlu araç eksik.\n' "$missing_core" >&2
+        return 1
+    fi
+
+    printf '\nOrtam kontrolü tamamlandı: Tüm zorunlu araçlar hazır.\n'
+    return 0
+}
+
 # --cron alt komutlarını yönetir (list, add, remove).
 cli_cron() {
     local subcmd="${1:-}"
@@ -395,9 +491,11 @@ cli_run() {
             printf '  ./main.sh --scan <hedef_dizin>\n'
             printf '  ./main.sh --fix <hedef_dizin> [--dry-run|--apply]\n'
             printf '  ./main.sh --template <hedef_dizin> <strict|standard|shared> [--dry-run|--apply]\n'
+            printf '  ./main.sh --chown <hedef_dizin> <kullanıcı[:grup]|:grup> [--dry-run|--apply]\n'
             printf '  ./main.sh --baseline <hedef_dizin> [çıktı_dosyası]\n'
             printf '  ./main.sh --verify <hedef_dizin> <temel_çizgi_dosyası>\n'
             printf '  ./main.sh --cron <list|add|remove> ...\n'
+            printf '  ./main.sh --check\n'
             ;;
         --scan)
             shift
@@ -410,6 +508,14 @@ cli_run() {
         --template)
             shift
             cli_template "$@"
+            ;;
+        --chown)
+            shift
+            cli_chown "$@"
+            ;;
+        --check)
+            shift
+            cli_check_env "$@"
             ;;
         --baseline)
             shift

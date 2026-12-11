@@ -141,11 +141,13 @@ generate_scan_report() {
         printf 'Herkese yazılabilir dosyalar: %d\n' "${#WORLD_WRITABLE_FILES[@]}"
         printf 'Sahibi olmayan dosyalar: %d\n' "${#UNOWNED_FILES[@]}"
         printf 'Çalıştırılabilir betikler: %d\n' "${#EXECUTABLE_SCRIPTS[@]}"
+        printf 'SUID/SGID bitli dosyalar: %d\n' "${#SUID_SGID_FILES[@]}"
         printf 'Erişim hataları: %d\n\n' "${#SCAN_ACCESS_ERRORS[@]}"
 
         _write_file_section "HERKESE YAZILABİLİR DOSYALAR" "${WORLD_WRITABLE_FILES[@]}"
         _write_file_section "SAHİBİ OLMAYAN DOSYALAR" "${UNOWNED_FILES[@]}"
         _write_file_section "ÇALIŞTIRILABİLİR BETİKLER" "${EXECUTABLE_SCRIPTS[@]}"
+        _write_file_section "SUID/SGID BİTLİ DOSYALAR" "${SUID_SGID_FILES[@]}"
 
         if [[ "${#SCAN_ACCESS_ERRORS[@]}" -gt 0 ]]; then
             printf 'ERİŞİM HATALARI (%d)\n' "${#SCAN_ACCESS_ERRORS[@]}"

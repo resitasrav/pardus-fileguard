@@ -429,6 +429,58 @@ _tui_action_cron() {
     esac
 }
 
+# Sahiplik Yönetimi (önce önizleme, onaylı uygulama)
+_tui_action_chown() {
+    local target_dir
+    local owner_spec
+    local err_tmp
+    local chown_rc=0
+
+    target_dir="$(_tui_input "$TUI_TITLE - Sahiplik Yönetimi" "Sahipliği düzenlenecek dizin yolunu girin:" "$PWD")" || return 0
+    [[ -z "$target_dir" ]] && return 0
+
+    owner_spec="$(_tui_input "$TUI_TITLE - Hedef Sahip" "Yeni sahiplik bilgisini girin (ör. kullanici, kullanici:grup veya :grup):" "$(id -un):$(id -gn)")" || return 0
+    [[ -z "$owner_spec" ]] && return 0
+
+    err_tmp="$(_create_temp_file)" || return 1
+
+    change_ownership "$target_dir" "$owner_spec" "dry-run" 2>"$err_tmp" || chown_rc=$?
+    if [[ "$chown_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+        _tui_show_error_file "$TUI_TITLE - Hata" "$err_tmp" "Sahiplik önizlemesi başarısız oldu."
+        _remove_temp_file "$err_tmp"
+        return 0
+    fi
+
+    generate_permission_action_report "$target_dir" "Sahiplik değişikliği: $owner_spec" "dry-run" 2>>"$err_tmp" || true
+    if [[ -n "${LAST_REPORT_FILE:-}" && -f "$LAST_REPORT_FILE" ]]; then
+        _tui_textbox "$TUI_TITLE - Sahiplik Önizlemesi" "$LAST_REPORT_FILE"
+    fi
+
+    if [[ "${#PERM_CHANGED_ITEMS[@]}" -eq 0 ]]; then
+        _tui_msg "$TUI_TITLE - Bilgi" "Tüm dosya ve dizinler zaten '$owner_spec' sahipliğinde."
+        _remove_temp_file "$err_tmp"
+        return 0
+    fi
+
+    if _tui_yesno "$TUI_TITLE - Onay" "Toplam ${#PERM_CHANGED_ITEMS[@]} öğenin sahipliği '$owner_spec' olarak değiştirilsin mi?"; then
+        chown_rc=0
+        : > "$err_tmp"
+        change_ownership "$target_dir" "$owner_spec" "apply" 2>"$err_tmp" || chown_rc=$?
+        if [[ "$chown_rc" -eq "$SCAN_EXIT_ERROR" ]]; then
+            _tui_show_error_file "$TUI_TITLE - Hata" "$err_tmp" "Sahiplik değişikliği başarısız oldu."
+        else
+            generate_permission_action_report "$target_dir" "Sahiplik değişikliği: $owner_spec" "apply" 2>>"$err_tmp" || true
+            if [[ -n "${LAST_REPORT_FILE:-}" && -f "$LAST_REPORT_FILE" ]]; then
+                _tui_textbox "$TUI_TITLE - Sahiplik Raporu" "$LAST_REPORT_FILE"
+            fi
+        fi
+    else
+        _tui_msg "$TUI_TITLE - İptal" "İşlem iptal edildi. Dosya sahipliklerinde değişiklik yapılmadı."
+    fi
+
+    _remove_temp_file "$err_tmp"
+}
+
 # Ana TUI döngüsü
 tui_run() {
     local choice
@@ -437,30 +489,32 @@ tui_run() {
 
     while true; do
         choice="$(whiptail --title "$TUI_TITLE - Terminal Arayüzü" \
-            --menu "İlk kullanımda 'Güvenlik taraması' ile başlayın. Seçmek için numarayı yazıp Enter'a basın veya ok tuşlarını kullanın." 22 78 10 \
-            "1" "Güvenlik taraması (salt-okunur)" \
-            "2" "İzin sorunlarını düzelt (önizleme ve onay)" \
-            "3" "İzin şablonu uygula" \
-            "4" "Bütünlük kaydı oluştur (SHA-256)" \
-            "5" "Bütünlüğü kayıtla karşılaştır" \
-            "6" "Raporları görüntüle" \
-            "7" "İşlem kayıtlarını görüntüle" \
-            "8" "Otomatik taramayı zamanla" \
-            "9" "Başlangıç rehberi" \
-            "0" "Çıkış" \
+            --menu "İlk kullanımda 'Güvenlik taraması' ile başlayın. Seçmek için numarayı yazıp Enter'a basın veya ok tuşlarını kullanın." 23 78 11 \
+            "1"  "Güvenlik taraması (salt-okunur)" \
+            "2"  "İzin sorunlarını düzelt (önizleme ve onay)" \
+            "3"  "İzin şablonu uygula" \
+            "4"  "Sahiplik değiştir (önizleme ve onay)" \
+            "5"  "Bütünlük kaydı oluştur (SHA-256)" \
+            "6"  "Bütünlüğü kayıtla karşılaştır" \
+            "7"  "Raporları görüntüle" \
+            "8"  "İşlem kayıtlarını görüntüle" \
+            "9"  "Otomatik taramayı zamanla" \
+            "10" "Başlangıç rehberi" \
+            "0"  "Çıkış" \
             3>&1 1>&2 2>&3)" || break
 
         case "$choice" in
-            1) _tui_action_scan ;;
-            2) _tui_action_fix ;;
-            3) _tui_action_template ;;
-            4) _tui_action_baseline ;;
-            5) _tui_action_verify ;;
-            6) _tui_action_reports ;;
-            7) _tui_action_logs ;;
-            8) _tui_action_cron ;;
-            9) _tui_action_guide ;;
-            0) break ;;
+            1)  _tui_action_scan ;;
+            2)  _tui_action_fix ;;
+            3)  _tui_action_template ;;
+            4)  _tui_action_chown ;;
+            5)  _tui_action_baseline ;;
+            6)  _tui_action_verify ;;
+            7)  _tui_action_reports ;;
+            8)  _tui_action_logs ;;
+            9)  _tui_action_cron ;;
+            10) _tui_action_guide ;;
+            0)  break ;;
         esac
     done
 

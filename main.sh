@@ -3,6 +3,7 @@
 # Pardus FileGuard
 # Dosya İzinleri ve Güvenlik Denetim Aracı
 
+FILEGUARD_VERSION="1.0.0"
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${CONFIG_FILE:-$PROJECT_ROOT/config/settings.conf}"
 
@@ -94,20 +95,23 @@ source "$PROJECT_ROOT/interfaces/gui.sh"
 trap cleanup_permission_temp_files EXIT INT TERM
 
 show_help() {
-    printf '============================================================\n'
-    printf '                      PARDUS FILEGUARD                      \n'
-    printf '============================================================\n'
+    printf '==============================================================\n'
+    printf '                   PARDUS FILEGUARD (%s)                   \n' "$FILEGUARD_VERSION"
+    printf '==============================================================\n'
     printf 'Kullanım:\n'
-    printf '  ./main.sh --help                                  Yardım menüsü\n'
-    printf '  ./main.sh --scan <dizin>                          Hedef dizinde izin taraması yap\n'
-    printf '  ./main.sh --fix <dizin> [--dry-run|--apply]       Herkese yazılabilir dosyaları düzelt\n'
-    printf '  ./main.sh --template <dizin> <şablon> [--apply]   Güvenli izin şablonu uygula (strict|standard|shared)\n'
-    printf '  ./main.sh --baseline <dizin> [dosya]              SHA-256 temel çizgisi oluştur\n'
-    printf '  ./main.sh --verify <dizin> <baseline>             SHA-256 bütünlük doğrulaması yap\n'
-    printf '  ./main.sh --cron <list|add|remove> [argümanlar]   Zamanlanmış taramaları (cron) yönet\n'
-    printf '  ./main.sh --cli                                   Komut satırı modu\n'
-    printf '  ./main.sh --tui                                   Terminal arayüzü\n'
-    printf '  ./main.sh --gui                                   Grafik arayüz\n'
+    printf '  ./main.sh --help                                    Yardım menüsü\n'
+    printf '  ./main.sh --version                                 Sürüm bilgisini göster\n'
+    printf '  ./main.sh --check                                   Sistem bağımlılıklarını kontrol et\n'
+    printf '  ./main.sh --scan <dizin>                            Hedef dizinde izin taraması yap\n'
+    printf '  ./main.sh --fix <dizin> [--dry-run|--apply]         Herkese yazılabilir dosyaları düzelt\n'
+    printf '  ./main.sh --template <dizin> <şablon> [--apply]     Güvenli izin şablonu uygula (strict|standard|shared)\n'
+    printf '  ./main.sh --chown <dizin> <sahip[:grup]> [--apply]  Kontrollü sahiplik değişikliği yap\n'
+    printf '  ./main.sh --baseline <dizin> [dosya]                SHA-256 temel çizgisi oluştur\n'
+    printf '  ./main.sh --verify <dizin> <baseline>               SHA-256 bütünlük doğrulaması yap\n'
+    printf '  ./main.sh --cron <list|add|remove> [argümanlar]     Zamanlanmış taramaları (cron) yönet\n'
+    printf '  ./main.sh --cli                                     Komut satırı modu\n'
+    printf '  ./main.sh --tui                                     Terminal arayüzü\n'
+    printf '  ./main.sh --gui                                     Grafik arayüz\n'
 }
 
 _reject_extra_args() {
@@ -130,6 +134,17 @@ case "${1:-}" in
         _reject_extra_args "$opt" "$@" || exit 1
         show_help
         ;;
+    --version|-v)
+        opt="$1"
+        shift
+        _reject_extra_args "$opt" "$@" || exit 1
+        printf 'Pardus FileGuard %s\n' "$FILEGUARD_VERSION"
+        ;;
+    --check)
+        shift
+        _reject_extra_args "--check" "$@" || exit 1
+        cli_check_env
+        ;;
     --scan)
         shift
         cli_scan "$@"
@@ -141,6 +156,10 @@ case "${1:-}" in
     --template)
         shift
         cli_template "$@"
+        ;;
+    --chown)
+        shift
+        cli_chown "$@"
         ;;
     --baseline)
         shift
