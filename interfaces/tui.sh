@@ -4,6 +4,7 @@
 # whiptail tabanlı terminal arayüzü (TUI) modülü
 
 TUI_TITLE="Pardus FileGuard"
+TUI_SELECTED_PATH=""
 
 # whiptail'in Türkçe UTF-8 karakterleri kesmeden göstermesi için yerel ayarı doğrular.
 _tui_ensure_utf8_locale() {
@@ -180,7 +181,8 @@ _tui_show_tree() {
     _remove_temp_file "$tree_tmp"
 }
 
-# Etkileşimli dizin gezgini: klasörler arasında gezinerek, ağaç yapısını görerek veya elle yazarak dizin seçtirir.
+# Etkileşimli dizin gezgini: sonucu TUI_SELECTED_PATH değişkenine yazar.
+# Not: Alt kabuk $(...) olmadan çağrılır; böylece içindeki ağaç görünümü doğrudan terminale çizilir.
 _tui_browse_dir() {
     local title="$1"
     local cur_dir="${2:-$PWD}"
@@ -192,6 +194,7 @@ _tui_browse_dir() {
     local idx
     local manual_dir
 
+    TUI_SELECTED_PATH=""
     [[ -d "$cur_dir" ]] || cur_dir="$PWD"
     cur_dir="$(cd -P -- "$cur_dir" 2>/dev/null && pwd -P || printf '%s' "$PWD")"
 
@@ -226,7 +229,7 @@ _tui_browse_dir() {
 
         case "$choice" in
             SELECT)
-                printf '%s' "$cur_dir"
+                TUI_SELECTED_PATH="$cur_dir"
                 return 0
                 ;;
             TREE)
@@ -241,7 +244,7 @@ _tui_browse_dir() {
             MANUAL)
                 manual_dir="$(_tui_input "$title" "Dizin yolunu girin:" "$cur_dir")" || continue
                 if [[ -n "$manual_dir" ]]; then
-                    printf '%s' "$manual_dir"
+                    TUI_SELECTED_PATH="$manual_dir"
                     return 0
                 fi
                 ;;
@@ -249,7 +252,7 @@ _tui_browse_dir() {
                 if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 && "$choice" -le "${#subdirs[@]}" ]]; then
                     cur_dir="${subdirs[$((choice - 1))]}"
                 elif [[ -d "$choice" ]]; then
-                    printf '%s' "$choice"
+                    TUI_SELECTED_PATH="$choice"
                     return 0
                 fi
                 ;;
@@ -257,7 +260,7 @@ _tui_browse_dir() {
     done
 }
 
-# Etkileşimli dosya gezgini (özellikle .sha256 temel çizgi seçimi için).
+# Etkileşimli dosya gezgini: sonucu TUI_SELECTED_PATH değişkenine yazar.
 _tui_browse_file() {
     local title="$1"
     local cur_dir="${2:-$PWD}"
@@ -271,6 +274,7 @@ _tui_browse_file() {
     local manual_file
     local default_file=""
 
+    TUI_SELECTED_PATH=""
     [[ -d "$cur_dir" ]] || cur_dir="$PWD"
     cur_dir="$(cd -P -- "$cur_dir" 2>/dev/null && pwd -P || printf '%s' "$PWD")"
 
@@ -315,7 +319,7 @@ _tui_browse_file() {
                 default_file="$(_tui_latest_baseline)"
                 manual_file="$(_tui_input "$title" "Dosya yolunu girin:" "${default_file:-$cur_dir/}")" || continue
                 if [[ -n "$manual_file" ]]; then
-                    printf '%s' "$manual_file"
+                    TUI_SELECTED_PATH="$manual_file"
                     return 0
                 fi
                 ;;
@@ -325,11 +329,11 @@ _tui_browse_file() {
                     if [[ "${item_types[$picked_idx]}" == "d" ]]; then
                         cur_dir="${items[$picked_idx]}"
                     else
-                        printf '%s' "${items[$picked_idx]}"
+                        TUI_SELECTED_PATH="${items[$picked_idx]}"
                         return 0
                     fi
                 elif [[ -f "$choice" ]]; then
-                    printf '%s' "$choice"
+                    TUI_SELECTED_PATH="$choice"
                     return 0
                 fi
                 ;;
@@ -341,7 +345,8 @@ _tui_browse_file() {
 _tui_action_tree() {
     local target_dir
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - Dizin Ağacı İncele" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - Dizin Ağacı İncele" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
     _tui_show_tree "$target_dir"
 }
@@ -352,7 +357,8 @@ _tui_action_scan() {
     local err_tmp
     local scan_rc=0
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - Taranacak Dizini Seçin" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - Taranacak Dizini Seçin" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -379,7 +385,8 @@ _tui_action_fix() {
     local err_tmp
     local fix_rc=0
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - İzin Düzeltilecek Dizini Seçin" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - İzin Düzeltilecek Dizini Seçin" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -429,7 +436,8 @@ _tui_action_template() {
     local err_tmp
     local tpl_rc=0
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - Şablon Uygulanacak Dizini Seçin" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - Şablon Uygulanacak Dizini Seçin" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
 
     template_name="$(whiptail --title "$TUI_TITLE - Şablon Seçimi" \
@@ -485,7 +493,8 @@ _tui_action_baseline() {
     local base_rc=0
     local msg
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - SHA-256 Temel Çizgi Dizini Seçin" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - SHA-256 Temel Çizgi Dizini Seçin" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -514,7 +523,8 @@ _tui_action_verify() {
     local err_tmp
     local verify_rc=0
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - Doğrulanacak Dizini Seçin" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - Doğrulanacak Dizini Seçin" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
 
     start_base_dir="$PWD"
@@ -522,7 +532,8 @@ _tui_action_verify() {
         start_base_dir="$BASELINE_DIR"
     fi
 
-    baseline_file="$(_tui_browse_file "$TUI_TITLE - Temel Çizgi (.sha256) Dosyasını Seçin" "$start_base_dir" ".sha256")" || return 0
+    _tui_browse_file "$TUI_TITLE - Temel Çizgi (.sha256) Dosyasını Seçin" "$start_base_dir" ".sha256" || return 0
+    baseline_file="$TUI_SELECTED_PATH"
     [[ -z "$baseline_file" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -639,7 +650,8 @@ _tui_action_cron() {
             fi
             ;;
         add)
-            target_dir="$(_tui_browse_dir "$TUI_TITLE - Otomatik Taranacak Dizini Seçin" "$PWD")" || return 0
+            _tui_browse_dir "$TUI_TITLE - Otomatik Taranacak Dizini Seçin" "$PWD" || return 0
+            target_dir="$TUI_SELECTED_PATH"
             [[ -z "$target_dir" ]] && return 0
 
             schedule="$(whiptail --title "$TUI_TITLE - Cron Zamanlama" \
@@ -678,7 +690,8 @@ _tui_action_chown() {
     local err_tmp
     local chown_rc=0
 
-    target_dir="$(_tui_browse_dir "$TUI_TITLE - Sahipliği Düzenlenecek Dizini Seçin" "$PWD")" || return 0
+    _tui_browse_dir "$TUI_TITLE - Sahipliği Düzenlenecek Dizini Seçin" "$PWD" || return 0
+    target_dir="$TUI_SELECTED_PATH"
     [[ -z "$target_dir" ]] && return 0
 
     owner_spec="$(_tui_input "$TUI_TITLE - Hedef Sahip" "Yeni sahiplik bilgisini girin (ör. kullanici, kullanici:grup veya :grup):" "$(id -un):$(id -gn)")" || return 0
