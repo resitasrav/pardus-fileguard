@@ -491,6 +491,76 @@ _gui_action_chown() {
     _remove_temp_file "$err_tmp"
 }
 
+# Dizin yapısını ve izinlerini salt-okunur ağaç görünümünde inceler.
+_gui_action_tree() {
+    local target_dir
+    local norm_dir
+    local tree_tmp
+    local path
+    local rel
+    local depth_slashes
+    local indent
+    local perm
+    local kind
+    local count=0
+    local i
+
+    target_dir="$(_gui_select_dir "$GUI_TITLE - Ağaç Yapısı Görüntülenecek Dizini Seçin")" || return 0
+    [[ -z "$target_dir" ]] && return 0
+
+    norm_dir="$target_dir"
+    while [[ "$norm_dir" != "/" && "$norm_dir" == */ ]]; do
+        norm_dir="${norm_dir%/}"
+    done
+
+    tree_tmp="$(_create_temp_file)" || return 1
+    {
+        printf 'Dizin Ağacı (en fazla 3 seviye / 150 öğe)\n'
+        printf 'Konum: %s\n' "$norm_dir"
+        printf '%s\n\n' "===================================================="
+
+        while IFS= read -r -d '' path; do
+            count=$((count + 1))
+            if [[ "$count" -gt 150 ]]; then
+                printf '\n... (daha fazla öğe var, ilk 150 öğe gösterildi)\n'
+                break
+            fi
+
+            perm="$(stat -c '%a' -- "$path" 2>/dev/null || printf '???')"
+            if [[ "$path" == "$norm_dir" ]]; then
+                printf '[d %4s] %s/\n' "$perm" "$(basename -- "$norm_dir")"
+                continue
+            fi
+
+            if [[ "$norm_dir" == "/" ]]; then
+                rel="${path#/}"
+            else
+                rel="${path#"$norm_dir"/}"
+            fi
+
+            depth_slashes="${rel//[^\/]/}"
+            indent=""
+            for ((i = 0; i <= ${#depth_slashes}; i++)); do
+                indent+="  "
+            done
+
+            if [[ -L "$path" ]]; then
+                kind="l"
+                printf '%s[%s %4s] %s -> sembolik bağlantı\n' "$indent" "$kind" "$perm" "$(basename -- "$path")"
+            elif [[ -d "$path" ]]; then
+                kind="d"
+                printf '%s[%s %4s] %s/\n' "$indent" "$kind" "$perm" "$(basename -- "$path")"
+            else
+                kind="f"
+                printf '%s[%s %4s] %s\n' "$indent" "$kind" "$perm" "$(basename -- "$path")"
+            fi
+        done < <(find "$norm_dir" -maxdepth 3 -print0 2>/dev/null | LC_ALL=C sort -z)
+    } > "$tree_tmp"
+
+    _gui_text_file "$GUI_TITLE - Dizin Ağacı" "$tree_tmp"
+    _remove_temp_file "$tree_tmp"
+}
+
 # Ana GUI döngüsü
 gui_run() {
     local choice
@@ -501,7 +571,7 @@ gui_run() {
         choice="$(zenity --list \
             --title="$GUI_TITLE - Grafik Arayüz" \
             --text="İlk kullanımda 'Güvenlik taraması' ile başlayın. Bu işlem dosyalarda değişiklik yapmaz. Fareyle bir satır seçip Tamam'a basın." \
-            --width=620 --height=470 \
+            --width=640 --height=500 \
             --print-column=1 --hide-column=1 \
             --column="Kod" --column="İşlem" --column="Ne yapar?" \
             "scan"     "Güvenlik taraması" "İzin sorunlarını bulur; değişiklik yapmaz" \
@@ -513,6 +583,7 @@ gui_run() {
             "reports"  "Raporları görüntüle" "Önceki tarama ve işlem raporları" \
             "logs"     "İşlem kayıtlarını görüntüle" "Son uygulama olayları" \
             "cron"     "Otomatik taramayı zamanla" "Saatlik, günlük veya haftalık" \
+            "tree"     "Dizin ağacını incele" "Klasör yapısı ve izinleri ağaç olarak gösterir" \
             "guide"    "Başlangıç rehberi" "Hangi işlemle başlamalı?" \
             2>/dev/null)" || break
 
@@ -526,6 +597,7 @@ gui_run() {
             reports)  _gui_action_reports ;;
             logs)     _gui_action_logs ;;
             cron)     _gui_action_cron ;;
+            tree)     _gui_action_tree ;;
             guide)    _gui_action_guide ;;
             *)        break ;;
         esac

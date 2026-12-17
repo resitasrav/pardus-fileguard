@@ -812,6 +812,36 @@ else
     fail "--check çıktısı beklenenden farklı"
 fi
 
+# 17. TUI gezgin (TREE + SELECT) ve demo klasör betiği testi
+tui_tree_state="$TEST_ENV_DIR/tui_tree_step"
+tui_tree_rep_dir="$TEST_ENV_DIR/tui_tree_reports"
+printf '0\n' > "$tui_tree_state"
+
+cat > "$mock_bin/whiptail" <<EOF
+#!/bin/bash
+step="\$(cat "$tui_tree_state")"
+step=\$((step + 1))
+printf '%s\n' "\$step" > "$tui_tree_state"
+case "\$step" in
+    1) printf '1' >&2 ;;
+    2) printf 'TREE' >&2 ;;
+    3) exit 0 ;;
+    4) printf 'SELECT' >&2 ;;
+    5) exit 0 ;;
+    *) printf '0' >&2 ;;
+esac
+EOF
+chmod 700 "$mock_bin/whiptail"
+
+(
+    cd "$SAMPLE_DIR" || exit 1
+    PATH="$mock_bin:$PATH" FILEGUARD_FORCE_TUI=1 LOG_DIR="$TEST_LOG_DIR" REPORT_DIR="$tui_tree_rep_dir" BASELINE_DIR="$TEST_BASELINE_DIR" \
+        "$REPO_ROOT/main.sh" --tui >/dev/null 2>&1
+)
+assert_eq "$?" "0" "TUI klasör gezgini (TREE + SELECT) akışı 0 dönmeli"
+tui_tree_rep_count="$(find "$tui_tree_rep_dir" -maxdepth 1 -type f -name 'scan_report_*.txt' 2>/dev/null | wc -l)"
+assert_eq "$tui_tree_rep_count" "1" "TUI gezgini üzerinden seçilen dizin için 1 tarama raporu üretilmeli"
+
 printf '\n=== TEST ÖZETİ: %d başarılı, %d başarısız (toplam %d) ===\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$((PASS_COUNT + FAIL_COUNT))"
 [[ "$FAIL_COUNT" -eq 0 ]]

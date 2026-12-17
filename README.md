@@ -192,6 +192,11 @@ shellcheck -x main.sh core/*.sh interfaces/*.sh tests/run_tests.sh
 
 # Otomatik test paketi (normal kullanıcı ile çalıştırın)
 ./tests/run_tests.sh
+
+# Elle adım adım deneme yapmak için sıfırlanabilir demo klasörü (Git'e eklenmez)
+./tests/setup_demo.sh          # tests/demo_playground/ oluşturur ve ağaç yapısını gösterir
+./tests/setup_demo.sh --tree   # Güncel izinlerle ağaç yapısını gösterir
+./tests/setup_demo.sh --clean  # Demo klasörünü tamamen siler
 ```
 
 ---

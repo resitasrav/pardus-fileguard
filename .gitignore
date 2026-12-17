@@ -9,3 +9,4 @@ reports/*
 # Geçici dosyalar
 *.tmp
 *.bak
+tests/demo_playground/

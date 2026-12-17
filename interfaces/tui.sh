@@ -108,13 +108,251 @@ _tui_latest_baseline() {
     printf '%s' "$latest"
 }
 
+# Bir dizinin ağaç yapısını ve dosya izinlerini geçici dosyaya yazıp pencerede gösterir.
+_tui_show_tree() {
+    local root_dir="${1:-$PWD}"
+    local norm_dir
+    local tree_tmp
+    local path
+    local rel
+    local depth_slashes
+    local indent
+    local perm
+    local kind
+    local count=0
+    local i
+
+    if [[ ! -d "$root_dir" ]]; then
+        _tui_msg "$TUI_TITLE - Hata" "Dizin bulunamadı: $root_dir"
+        return 1
+    fi
+
+    norm_dir="$root_dir"
+    while [[ "$norm_dir" != "/" && "$norm_dir" == */ ]]; do
+        norm_dir="${norm_dir%/}"
+    done
+
+    tree_tmp="$(_create_temp_file)" || return 1
+    {
+        printf 'Dizin Ağacı (en fazla 3 seviye / 150 öğe)\n'
+        printf 'Konum: %s\n' "$norm_dir"
+        printf '%s\n\n' "===================================================="
+
+        while IFS= read -r -d '' path; do
+            count=$((count + 1))
+            if [[ "$count" -gt 150 ]]; then
+                printf '\n... (daha fazla öğe var, ilk 150 öğe gösterildi)\n'
+                break
+            fi
+
+            perm="$(stat -c '%a' -- "$path" 2>/dev/null || printf '???')"
+            if [[ "$path" == "$norm_dir" ]]; then
+                printf '[d %4s] %s/\n' "$perm" "$(basename -- "$norm_dir")"
+                continue
+            fi
+
+            if [[ "$norm_dir" == "/" ]]; then
+                rel="${path#/}"
+            else
+                rel="${path#"$norm_dir"/}"
+            fi
+
+            depth_slashes="${rel//[^\/]/}"
+            indent=""
+            for ((i = 0; i <= ${#depth_slashes}; i++)); do
+                indent+="  "
+            done
+
+            if [[ -L "$path" ]]; then
+                kind="l"
+                printf '%s[%s %4s] %s -> sembolik bağlantı\n' "$indent" "$kind" "$perm" "$(basename -- "$path")"
+            elif [[ -d "$path" ]]; then
+                kind="d"
+                printf '%s[%s %4s] %s/\n' "$indent" "$kind" "$perm" "$(basename -- "$path")"
+            else
+                kind="f"
+                printf '%s[%s %4s] %s\n' "$indent" "$kind" "$perm" "$(basename -- "$path")"
+            fi
+        done < <(find "$norm_dir" -maxdepth 3 -print0 2>/dev/null | LC_ALL=C sort -z)
+    } > "$tree_tmp"
+
+    _tui_textbox "$TUI_TITLE - Dizin Ağacı" "$tree_tmp"
+    _remove_temp_file "$tree_tmp"
+}
+
+# Etkileşimli dizin gezgini: klasörler arasında gezinerek, ağaç yapısını görerek veya elle yazarak dizin seçtirir.
+_tui_browse_dir() {
+    local title="$1"
+    local cur_dir="${2:-$PWD}"
+    local demo_dir="${PROJECT_ROOT:-$PWD}/tests/demo_playground"
+    local choice
+    local subdirs=()
+    local menu_items=()
+    local entry
+    local idx
+    local manual_dir
+
+    [[ -d "$cur_dir" ]] || cur_dir="$PWD"
+    cur_dir="$(cd -P -- "$cur_dir" 2>/dev/null && pwd -P || printf '%s' "$PWD")"
+
+    while true; do
+        subdirs=()
+        menu_items=(
+            "SELECT" ">>> BU DİZİNİ SEÇ ($cur_dir)"
+            "TREE"   "[AĞAÇ] Bu dizinin dosya yapısını ve izinlerini gör"
+            "MANUAL" "[ELLE] Dizin yolunu klavyeden yaz"
+        )
+
+        if [[ -d "$demo_dir" && "$cur_dir" != "$demo_dir" ]]; then
+            menu_items+=("DEMO" "[DEMO] Deneme klasörüne git (tests/demo_playground)")
+        fi
+
+        if [[ "$cur_dir" != "/" ]]; then
+            menu_items+=("UP" ".. (Üst dizine çık)")
+        fi
+
+        idx=1
+        while IFS= read -r -d '' entry; do
+            [[ "$entry" == "$cur_dir" ]] && continue
+            subdirs+=("$entry")
+            menu_items+=("$idx" "[DİZİN] $(basename -- "$entry")/")
+            idx=$((idx + 1))
+            [[ "$idx" -gt 40 ]] && break
+        done < <(find "$cur_dir" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null | LC_ALL=C sort -z)
+
+        choice="$(whiptail --title "$title" \
+            --menu "Konum: $cur_dir\nAlt klasöre girmek için seçin veya 'BU DİZİNİ SEÇ' ile devam edin:" 22 78 12 \
+            "${menu_items[@]}" 3>&1 1>&2 2>&3)" || return 1
+
+        case "$choice" in
+            SELECT)
+                printf '%s' "$cur_dir"
+                return 0
+                ;;
+            TREE)
+                _tui_show_tree "$cur_dir"
+                ;;
+            DEMO)
+                cur_dir="$demo_dir"
+                ;;
+            UP)
+                cur_dir="$(dirname -- "$cur_dir")"
+                ;;
+            MANUAL)
+                manual_dir="$(_tui_input "$title" "Dizin yolunu girin:" "$cur_dir")" || continue
+                if [[ -n "$manual_dir" ]]; then
+                    printf '%s' "$manual_dir"
+                    return 0
+                fi
+                ;;
+            *)
+                if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 && "$choice" -le "${#subdirs[@]}" ]]; then
+                    cur_dir="${subdirs[$((choice - 1))]}"
+                elif [[ -d "$choice" ]]; then
+                    printf '%s' "$choice"
+                    return 0
+                fi
+                ;;
+        esac
+    done
+}
+
+# Etkileşimli dosya gezgini (özellikle .sha256 temel çizgi seçimi için).
+_tui_browse_file() {
+    local title="$1"
+    local cur_dir="${2:-$PWD}"
+    local ext_filter="${3:-}"
+    local choice
+    local items=()
+    local item_types=()
+    local menu_items=()
+    local entry
+    local idx
+    local manual_file
+    local default_file=""
+
+    [[ -d "$cur_dir" ]] || cur_dir="$PWD"
+    cur_dir="$(cd -P -- "$cur_dir" 2>/dev/null && pwd -P || printf '%s' "$PWD")"
+
+    while true; do
+        items=()
+        item_types=()
+        menu_items=("MANUAL" "[ELLE] Dosya yolunu klavyeden yaz")
+
+        if [[ "$cur_dir" != "/" ]]; then
+            menu_items+=("UP" ".. (Üst dizine çık)")
+        fi
+
+        idx=1
+        while IFS= read -r -d '' entry; do
+            items+=("$entry")
+            item_types+=("d")
+            menu_items+=("$idx" "[DİZİN] $(basename -- "$entry")/")
+            idx=$((idx + 1))
+            [[ "$idx" -gt 25 ]] && break
+        done < <(find "$cur_dir" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null | LC_ALL=C sort -z)
+
+        while IFS= read -r -d '' entry; do
+            if [[ -n "$ext_filter" && "$entry" != *"$ext_filter" ]]; then
+                continue
+            fi
+            items+=("$entry")
+            item_types+=("f")
+            menu_items+=("$idx" "[DOSYA] $(basename -- "$entry")")
+            idx=$((idx + 1))
+            [[ "$idx" -gt 45 ]] && break
+        done < <(find "$cur_dir" -mindepth 1 -maxdepth 1 -type f -print0 2>/dev/null | LC_ALL=C sort -z)
+
+        choice="$(whiptail --title "$title" \
+            --menu "Konum: $cur_dir\nSeçmek istediğiniz dosyaya gelip Enter'a basın:" 22 78 12 \
+            "${menu_items[@]}" 3>&1 1>&2 2>&3)" || return 1
+
+        case "$choice" in
+            UP)
+                cur_dir="$(dirname -- "$cur_dir")"
+                ;;
+            MANUAL)
+                default_file="$(_tui_latest_baseline)"
+                manual_file="$(_tui_input "$title" "Dosya yolunu girin:" "${default_file:-$cur_dir/}")" || continue
+                if [[ -n "$manual_file" ]]; then
+                    printf '%s' "$manual_file"
+                    return 0
+                fi
+                ;;
+            *)
+                if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 && "$choice" -le "${#items[@]}" ]]; then
+                    local picked_idx=$((choice - 1))
+                    if [[ "${item_types[$picked_idx]}" == "d" ]]; then
+                        cur_dir="${items[$picked_idx]}"
+                    else
+                        printf '%s' "${items[$picked_idx]}"
+                        return 0
+                    fi
+                elif [[ -f "$choice" ]]; then
+                    printf '%s' "$choice"
+                    return 0
+                fi
+                ;;
+        esac
+    done
+}
+
+# Dizin yapısını ve izinlerini salt-okunur ağaç görünümünde inceler.
+_tui_action_tree() {
+    local target_dir
+
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - Dizin Ağacı İncele" "$PWD")" || return 0
+    [[ -z "$target_dir" ]] && return 0
+    _tui_show_tree "$target_dir"
+}
+
 # 1) Dizin İzin Taraması
 _tui_action_scan() {
     local target_dir
     local err_tmp
     local scan_rc=0
 
-    target_dir="$(_tui_input "$TUI_TITLE - Dizin Taraması" "Taranacak dizin yolunu girin:" "$PWD")" || return 0
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - Taranacak Dizini Seçin" "$PWD")" || return 0
     [[ -z "$target_dir" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -141,7 +379,7 @@ _tui_action_fix() {
     local err_tmp
     local fix_rc=0
 
-    target_dir="$(_tui_input "$TUI_TITLE - İzin Düzeltme" "Herkese yazılabilir dosyaları düzeltilecek dizini girin:" "$PWD")" || return 0
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - İzin Düzeltilecek Dizini Seçin" "$PWD")" || return 0
     [[ -z "$target_dir" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -191,7 +429,7 @@ _tui_action_template() {
     local err_tmp
     local tpl_rc=0
 
-    target_dir="$(_tui_input "$TUI_TITLE - İzin Şablonu" "Güvenli izin şablonu uygulanacak dizini girin:" "$PWD")" || return 0
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - Şablon Uygulanacak Dizini Seçin" "$PWD")" || return 0
     [[ -z "$target_dir" ]] && return 0
 
     template_name="$(whiptail --title "$TUI_TITLE - Şablon Seçimi" \
@@ -247,7 +485,7 @@ _tui_action_baseline() {
     local base_rc=0
     local msg
 
-    target_dir="$(_tui_input "$TUI_TITLE - SHA-256 Temel Çizgi" "SHA-256 temel çizgisi oluşturulacak dizini girin:" "$PWD")" || return 0
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - SHA-256 Temel Çizgi Dizini Seçin" "$PWD")" || return 0
     [[ -z "$target_dir" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -271,16 +509,20 @@ _tui_action_baseline() {
 # 5) SHA-256 Bütünlük Doğrulama
 _tui_action_verify() {
     local target_dir
-    local default_base
+    local start_base_dir
     local baseline_file
     local err_tmp
     local verify_rc=0
 
-    target_dir="$(_tui_input "$TUI_TITLE - Bütünlük Doğrulama" "Doğrulanacak dizin yolunu girin:" "$PWD")" || return 0
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - Doğrulanacak Dizini Seçin" "$PWD")" || return 0
     [[ -z "$target_dir" ]] && return 0
 
-    default_base="$(_tui_latest_baseline)"
-    baseline_file="$(_tui_input "$TUI_TITLE - Temel Çizgi Dosyası" "Karşılaştırılacak .sha256 temel çizgi dosyasının yolunu girin:" "$default_base")" || return 0
+    start_base_dir="$PWD"
+    if [[ -d "${BASELINE_DIR:-}" ]]; then
+        start_base_dir="$BASELINE_DIR"
+    fi
+
+    baseline_file="$(_tui_browse_file "$TUI_TITLE - Temel Çizgi (.sha256) Dosyasını Seçin" "$start_base_dir" ".sha256")" || return 0
     [[ -z "$baseline_file" ]] && return 0
 
     err_tmp="$(_create_temp_file)" || return 1
@@ -397,7 +639,7 @@ _tui_action_cron() {
             fi
             ;;
         add)
-            target_dir="$(_tui_input "$TUI_TITLE - Cron Hedef Dizin" "Otomatik taranacak dizin yolunu girin:" "$PWD")" || return 0
+            target_dir="$(_tui_browse_dir "$TUI_TITLE - Otomatik Taranacak Dizini Seçin" "$PWD")" || return 0
             [[ -z "$target_dir" ]] && return 0
 
             schedule="$(whiptail --title "$TUI_TITLE - Cron Zamanlama" \
@@ -436,7 +678,7 @@ _tui_action_chown() {
     local err_tmp
     local chown_rc=0
 
-    target_dir="$(_tui_input "$TUI_TITLE - Sahiplik Yönetimi" "Sahipliği düzenlenecek dizin yolunu girin:" "$PWD")" || return 0
+    target_dir="$(_tui_browse_dir "$TUI_TITLE - Sahipliği Düzenlenecek Dizini Seçin" "$PWD")" || return 0
     [[ -z "$target_dir" ]] && return 0
 
     owner_spec="$(_tui_input "$TUI_TITLE - Hedef Sahip" "Yeni sahiplik bilgisini girin (ör. kullanici, kullanici:grup veya :grup):" "$(id -un):$(id -gn)")" || return 0
@@ -489,7 +731,7 @@ tui_run() {
 
     while true; do
         choice="$(whiptail --title "$TUI_TITLE - Terminal Arayüzü" \
-            --menu "İlk kullanımda 'Güvenlik taraması' ile başlayın. Seçmek için numarayı yazıp Enter'a basın veya ok tuşlarını kullanın." 23 78 11 \
+            --menu "İlk kullanımda 'Güvenlik taraması' ile başlayın. Klasör seçerken gezgin içinden ağaç yapısını görebilirsiniz." 24 78 12 \
             "1"  "Güvenlik taraması (salt-okunur)" \
             "2"  "İzin sorunlarını düzelt (önizleme ve onay)" \
             "3"  "İzin şablonu uygula" \
@@ -499,7 +741,8 @@ tui_run() {
             "7"  "Raporları görüntüle" \
             "8"  "İşlem kayıtlarını görüntüle" \
             "9"  "Otomatik taramayı zamanla" \
-            "10" "Başlangıç rehberi" \
+            "10" "Dizin ağacını ve izinleri incele" \
+            "11" "Başlangıç rehberi" \
             "0"  "Çıkış" \
             3>&1 1>&2 2>&3)" || break
 
@@ -513,7 +756,8 @@ tui_run() {
             7)  _tui_action_reports ;;
             8)  _tui_action_logs ;;
             9)  _tui_action_cron ;;
-            10) _tui_action_guide ;;
+            10) _tui_action_tree ;;
+            11) _tui_action_guide ;;
             0)  break ;;
         esac
     done
